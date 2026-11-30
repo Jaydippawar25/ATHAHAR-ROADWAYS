@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Plus, Truck, User, Building, MapPin, Pencil, Trash2, AlertTriangle, Search, CheckCircle2 } from 'lucide-react';
+import { Plus, Truck, User, Building, MapPin, Pencil, Trash2, AlertTriangle, Search, CheckCircle2, Sparkles } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
 
 export const Masters = () => {
-  const { masters, handleAddMaster, handleUpdateMaster, handleDeleteMaster } = useApp();
+  const { masters, handleAddMaster, handleUpdateMaster, handleDeleteMaster, handleCleanMasters } = useApp();
   const [activeMaster, setActiveMaster] = useState('transporters');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({});
   const [searchFilter, setSearchFilter] = useState('');
+  const [cleanMsg, setCleanMsg] = useState('');
 
   // Edit & Delete modal state
   const [editingItem, setEditingItem] = useState(null);
@@ -112,6 +113,24 @@ export const Masters = () => {
           </div>
 
           <div className="flex items-center space-x-2.5 self-start sm:self-auto">
+            <button
+              onClick={() => {
+                if (!handleCleanMasters) return;
+                const res = handleCleanMasters();
+                if (res && res.changed) {
+                  setCleanMsg('Cleaned duplicates!');
+                } else {
+                  setCleanMsg('Masters are clean!');
+                }
+                setTimeout(() => setCleanMsg(''), 3000);
+              }}
+              className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer active:scale-95"
+              title="Clean duplicate and partial prefix entries across all master categories"
+            >
+              <Sparkles className="w-4 h-4 text-amber-300" />
+              <span>{cleanMsg || 'Clean Duplicates'}</span>
+            </button>
+
             <button
               onClick={() => {
                 setFormData({});

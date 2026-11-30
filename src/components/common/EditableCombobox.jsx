@@ -33,8 +33,8 @@ const FIELD_TO_MASTER_CATEGORY = {
  * Allows users to either:
  * 1. Type any custom manual text directly into the input.
  * 2. Click the dropdown arrow or press down arrow to select from existing master options.
- * 3. Automatically persists custom manually filled values into Master directory
- *    so they show up in dropdown options for subsequent entries.
+ * 3. Explicitly save custom values into Masters via the "+" button or "Save to Masters" banner.
+ *    (Never auto-saves on blur/tab to avoid polluting the dropdown with partial text/typos).
  */
 export const EditableCombobox = forwardRef(
   (
@@ -55,7 +55,7 @@ export const EditableCombobox = forwardRef(
       autoFocus = false,
       title = '',
       masterCategory,
-      autoSaveMaster = true,
+      autoSaveMaster = false,
     },
     ref
   ) => {
@@ -89,7 +89,7 @@ export const EditableCombobox = forwardRef(
       }
     };
 
-    // Normalize options into consistent { key, value, label } format
+    // Normalize options into consistent { key, value, label } format with strict deduplication
     const normalizedOptions = useMemo(() => {
       if (!options || !Array.isArray(options)) return [];
       const seen = new Set();
@@ -97,16 +97,31 @@ export const EditableCombobox = forwardRef(
 
       options.forEach((opt, idx) => {
         if (!opt) return;
-        const val =
-          typeof opt === 'string'
-            ? opt
-            : opt.name || opt.vehicleNo || opt.ownerName || opt.value || opt.label || '';
-        if (val && !seen.has(String(val).toLowerCase())) {
-          seen.add(String(val).toLowerCase());
+        let val = '';
+        if (typeof opt === 'string') {
+          val = opt;
+        } else if (typeof opt === 'object') {
+          val =
+            opt.name ||
+            opt.vehicleNo ||
+            opt.ownerName ||
+            opt.driverName ||
+            opt.transporterName ||
+            opt.station ||
+            opt.consignorName ||
+            opt.consigneeName ||
+            opt.value ||
+            opt.label ||
+            '';
+        }
+        const cleanVal = String(val || '').trim();
+        const normKey = cleanVal.toLowerCase();
+        if (cleanVal && !seen.has(normKey)) {
+          seen.add(normKey);
           result.push({
-            key: opt.id || val || idx,
-            value: val,
-            label: opt.label || val,
+            key: (typeof opt === 'object' && opt?.id) ? opt.id : `${normKey}-${idx}`,
+            value: cleanVal,
+            label: (typeof opt === 'object' && opt?.label) ? opt.label : cleanVal,
           });
         }
       });
@@ -124,8 +139,7 @@ export const EditableCombobox = forwardRef(
         opt.value.toLowerCase().includes(query)
       );
 
-      // If matches are found, show matches; else fallback to all options
-      return matches.length > 0 ? matches : [];
+      return matches;
     }, [normalizedOptions, value]);
 
     // Check if the current value is a new custom master item
@@ -141,9 +155,9 @@ export const EditableCombobox = forwardRef(
       trimmedValue.length >= 2 && !hasExactMatch && resolvedCategory
     );
 
-    // Auto-save value into Master directory
-    const handleAutoSave = (valToSave = value) => {
-      if (!autoSaveMaster || !resolvedCategory || !appCtx?.handleEnsureMasterItem) return;
+    // Explicitly save value into Master directory ONLY when user clicks the save banner
+    const handleExplicitSave = (valToSave = value) => {
+      if (!resolvedCategory || !appCtx?.handleEnsureMasterItem) return;
       const clean = String(valToSave || '').trim();
       if (!clean || clean === '...' || clean === '-' || clean.length < 2) return;
 
@@ -155,12 +169,11 @@ export const EditableCombobox = forwardRef(
       }
     };
 
-    // Handle outside click to close dropdown & auto-save
+    // Handle outside click to close dropdown without auto-saving
     useEffect(() => {
       const handleOutsideClick = (e) => {
         if (containerRef.current && !containerRef.current.contains(e.target)) {
           if (isOpen) {
-            handleAutoSave();
             setIsOpen(false);
             setHighlightedIndex(-1);
           }
@@ -175,8 +188,7 @@ export const EditableCombobox = forwardRef(
         document.removeEventListener('mousedown', handleOutsideClick);
         document.removeEventListener('touchstart', handleOutsideClick);
       };
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isOpen, value, resolvedCategory]);
+    }, [isOpen]);
 
     // Propagate change
     const triggerChange = (newVal) => {
@@ -213,9 +225,8 @@ export const EditableCombobox = forwardRef(
     };
 
     const handleInputBlur = (e) => {
-      if (value && String(value).trim()) {
-        handleAutoSave(value);
-      }
+      // NOTE: We do NOT auto-save on blur.
+      // Auto-saving on blur creates accidental partial entries and duplicates while typing.
       if (onBlur) {
         onBlur(e);
       }
@@ -262,8 +273,6 @@ export const EditableCombobox = forwardRef(
       if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
         if (isOpen && highlightedIndex >= 0 && filteredOptions[highlightedIndex]) {
           triggerChange(filteredOptions[highlightedIndex].value);
-        } else if (value && String(value).trim()) {
-          handleAutoSave(value);
         }
         setIsOpen(false);
         setHighlightedIndex(-1);
@@ -275,9 +284,6 @@ export const EditableCombobox = forwardRef(
 
       // Shift+Tab backward navigation
       if (e.key === 'Tab' && e.shiftKey) {
-        if (value && String(value).trim()) {
-          handleAutoSave(value);
-        }
         setIsOpen(false);
         setHighlightedIndex(-1);
         if (onKeyDown) {
@@ -351,14 +357,14 @@ export const EditableCombobox = forwardRef(
               <div
                 onMouseDown={(e) => {
                   e.preventDefault(); // Prevent blur before click executes
-                  handleAutoSave(trimmedValue);
+                  handleExplicitSave(trimmedValue);
                   setIsOpen(false);
                   if (internalInputRef.current) {
                     internalInputRef.current.focus();
                   }
                 }}
                 className="px-3 py-2 flex items-center justify-between cursor-pointer bg-[#3956D4]/10 hover:bg-[#3956D4]/20 text-[#061944] border-b border-[#E1E5EE] transition-colors"
-                title={`Click or press Enter to add "${uppercase ? trimmedValue.toUpperCase() : trimmedValue}" to Master records`}
+                title={`Click to add "${uppercase ? trimmedValue.toUpperCase() : trimmedValue}" to Master records`}
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Plus className="w-3.5 h-3.5 text-[#3956D4] shrink-0" />
@@ -401,9 +407,9 @@ export const EditableCombobox = forwardRef(
               })
             ) : isCustomValue ? (
               <div className="px-3 py-2 text-slate-500 font-medium text-[11px] bg-[#F6F7F9] flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
                 <span>
-                  Press <kbd className="px-1 py-0.5 bg-white border border-[#E1E5EE] rounded text-[10px] font-bold text-slate-700">Enter</kbd> or <kbd className="px-1 py-0.5 bg-white border border-[#E1E5EE] rounded text-[10px] font-bold text-slate-700">Tab</kbd> to save to Masters
+                  Click &ldquo;Save to Masters&rdquo; above or &ldquo;+&rdquo; button to add as Master
                 </span>
               </div>
             ) : (

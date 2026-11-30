@@ -6,6 +6,7 @@ import {
   deleteMasterItem,
   ensureMasterItem,
   ensureMultipleMasterItems,
+  cleanAndDeduplicateMasters,
 } from '../services/masterService';
 import {
   getAllInwards,
@@ -205,6 +206,13 @@ export const AppProvider = ({ children }) => {
 
         const initResult = await safeInitializeData();
         if (!isMounted) return;
+
+        // Auto-clean any corrupt partial prefix fragments or duplicate masters
+        try {
+          cleanAndDeduplicateMasters();
+        } catch (e) {
+          console.warn('[Masters Auto-Clean]', e);
+        }
 
         if (initResult.success) {
           refreshData();
@@ -448,6 +456,14 @@ export const AppProvider = ({ children }) => {
     return res;
   };
 
+  const handleCleanMasters = () => {
+    const res = cleanAndDeduplicateMasters();
+    if (res.changed) {
+      invalidateMasterData();
+    }
+    return res;
+  };
+
   const handleCreateVoucher = (voucherData, username) => {
     const res = createVoucher(voucherData, username);
     invalidateVoucherData();
@@ -531,6 +547,7 @@ export const AppProvider = ({ children }) => {
         handleAddMaster,
         handleEnsureMasterItem,
         handleEnsureMultipleMasters,
+        handleCleanMasters,
         handleUpdateMaster,
         handleDeleteMaster,
         handleCreateVoucher,
