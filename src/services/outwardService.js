@@ -636,9 +636,13 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
 
   // Update status and edited amounts in inwardItems collection ONLY for standard Godown Outward
   // Cross Stock Out is completely standalone manual dispatch with NO connection to Pending Stock or Inward
+  let updatedInwardItems = null;
+  let inwards = null;
+
   if (!isCrossOutward) {
-    let inwards = getStoredItem(STORAGE_KEYS.INWARDS);
-    const updatedInwardItems = inwardItems.map((item) => {
+    inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
+    const inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
+    updatedInwardItems = inwardItems.map((item) => {
       const lrKey = String(item.lrNo ?? '').trim().toLowerCase();
       const matchedPending = selectedPendingItems.find((p) => {
         // Precise ID match when IDs exist so duplicate LR numbers from the same transporter never cross-match
@@ -712,7 +716,6 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
         totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
       };
     });
-
   }
 
   outwards.push(newOutwardHeader);
@@ -726,7 +729,7 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
     setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true),
     setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems, true),
   ];
-  if (!isCrossOutward && updatedInwardItems) {
+  if (!isCrossOutward && updatedInwardItems && inwards) {
     savePromises.push(
       setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems, true),
       setStoredItem(STORAGE_KEYS.INWARDS, inwards, true)
@@ -1207,9 +1210,12 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
   });
 
   // ONLY for standard Godown Outward: sync to inwardItems and recalculate inwards
+  let inwardItems = null;
+  let inwards = null;
+
   if (!isCrossOutward) {
-    let inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
-    let inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
+    inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
+    inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
 
     const selectedByInwardId = new Map();
     newOutwardItemsList.forEach((outItem) => {
@@ -1271,14 +1277,6 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
         totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
       };
     });
-
-    const inwardSave = [];
-    if (!isCrossOutward) {
-      inwardSave.push(
-        setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true),
-        setStoredItem(STORAGE_KEYS.INWARDS, inwards, true)
-      );
-    }
   }
 
   const newOutwardIds = new Set(newOutwardItemsList.map((i) => i.id));
@@ -1298,7 +1296,7 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
     setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true),
     setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems, true),
   ];
-  if (!isCrossOutward) {
+  if (!isCrossOutward && inwardItems && inwards) {
     savePromises.push(
       setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true),
       setStoredItem(STORAGE_KEYS.INWARDS, inwards, true)
