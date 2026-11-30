@@ -328,14 +328,6 @@ export const fetchFromFirestore = async (key) => {
       }
     }
 
-    // Fallback: check if stored as an individual collection
-    const colRef = collection(db, key);
-    const colSnap = await getDocs(colRef);
-    if (!colSnap.empty) {
-      const docsData = colSnap.docs.map((d) => d.data());
-      return { exists: true, data: docsData };
-    }
-
     return { exists: false, data: null };
   } catch (err) {
     console.warn(`[Firestore Fetch Error] "${key}":`, err?.message || err);
@@ -360,7 +352,7 @@ export const syncAllToFirestore = async () => {
 };
 
 /**
- * Bulk pull all data from Cloud Firestore into local storage
+ * Bulk pull all data from Cloud Firestore in parallel for instant loading
  */
 export const pullAllFromFirestore = async () => {
   const keys = Object.values(STORAGE_KEYS);
@@ -368,8 +360,15 @@ export const pullAllFromFirestore = async () => {
 
   isApplyingRemoteUpdate = true;
   try {
-    for (const key of keys) {
-      const res = await fetchFromFirestore(key);
+    // Fetch all collections in parallel for instant loading speed
+    const results = await Promise.all(
+      keys.map(async (key) => {
+        const res = await fetchFromFirestore(key);
+        return { key, res };
+      })
+    );
+
+    for (const { key, res } of results) {
       if (res.exists && res.data !== null && res.data !== undefined) {
         // Smart merge: never lose local items that are newer or not yet in cloud!
         const localData = getStoredItem(key, null);
@@ -421,11 +420,10 @@ export const testFirestoreConnection = async () => {
   }
 };
 
-
 /**
  * Safe Asynchronous Hydration & Initialization:
  * 1. Hydrates memory cache from persistent Enterprise IndexedDB first (zero-latency, unlimited quota).
- * 2. Checks Cloud Firestore for live records and performs non-destructive merge.
+ * 2. Checks Cloud Firestore for live records and performs non-destructive merge in parallel.
  * 3. Keeps IndexedDB and memory cache synchronized.
  */
 export const safeInitializeData = async () => {
@@ -433,20 +431,10 @@ export const safeInitializeData = async () => {
     // 1. Instant local hydration from enterprise IndexedDB
     await hydrateMemoryFromIDB();
 
-    let cloudHasData = false;
+    // 2. Lightning-fast parallel pull from Cloud Firestore
+    const pulledCount = await pullAllFromFirestore();
 
-    // 2. Check key collections in Firestore
-    const inwardCheck = await fetchFromFirestore(STORAGE_KEYS.INWARDS);
-    const mastersCheck = await fetchFromFirestore(STORAGE_KEYS.MASTERS);
-
-    if (inwardCheck.exists || mastersCheck.exists) {
-      cloudHasData = true;
-    }
-
-    if (cloudHasData) {
-      // Cloud has existing data -> pull all collections from Firestore and merge
-      await pullAllFromFirestore();
-
+    if (pulledCount > 0) {
       // Cleanse local storage & IndexedDB of any legacy duplicate records across collections
       for (const key of Object.values(STORAGE_KEYS)) {
         const current = getStoredItem(key, null);
