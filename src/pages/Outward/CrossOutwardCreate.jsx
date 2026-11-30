@@ -28,6 +28,8 @@ export const CrossOutwardCreate = () => {
   const editOutwardData = location.state?.editOutward || null;
   const editingOutwardId = editOutwardData?.id || null;
 
+  const [isSaving, setIsSaving] = useState(false);
+
   // HEADER DETAILS (8 fields matching screenshot)
   const [headerData, setHeaderData] = useState({
     outwardNo: getNextCrossOutwardNo(outwards),
@@ -516,9 +518,11 @@ export const CrossOutwardCreate = () => {
     (Number(itemForm.crossingFreight) || 0);
 
   // Save Stock-Out Transaction
-  const handleSaveCrossOutward = () => {
+  const handleSaveCrossOutward = async () => {
+    if (isSaving) return;
     setError('');
     setSuccess('');
+    setIsSaving(true);
 
     let finalItems = displayLrItems
       .filter((i) => String(i.lrNo ?? '').trim() && String(i.lrNo ?? '').trim() !== '...')
@@ -530,6 +534,7 @@ export const CrossOutwardCreate = () => {
     if (finalItems.length === 0) {
       setError('Please add at least one LR item before saving.');
       focusLRNoInput();
+      setIsSaving(false);
       return;
     }
 
@@ -546,7 +551,7 @@ export const CrossOutwardCreate = () => {
       const resolvedId = editingOutwardId || existingOutward?.id;
 
       if (resolvedId) {
-        handleUpdateFullOutward(
+        await handleUpdateFullOutward(
           resolvedId,
           { ...headerData, isCrossOutward: true },
           finalItems,
@@ -554,7 +559,7 @@ export const CrossOutwardCreate = () => {
         );
         setSuccess(`Cross Stock-Out #${headerData.outwardNo} updated successfully!`);
       } else {
-        handleCreateOutward(
+        await handleCreateOutward(
           { ...headerData, isCrossOutward: true },
           finalItems,
           user?.displayName || 'Operator'
@@ -579,6 +584,7 @@ export const CrossOutwardCreate = () => {
       console.error('Error saving Cross Stock-Out:', err);
       const msg = err.message || 'Failed to save Cross Stock-Out transaction.';
       setError(msg);
+      setIsSaving(false);
       alert('⚠️ Save Failed: ' + msg);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -1440,11 +1446,26 @@ export const CrossOutwardCreate = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex items-center gap-2 sm:gap-2.5 w-full lg:w-auto">
           <button
             type="button"
+            disabled={isSaving}
             onClick={handleSaveCrossOutward}
-            className="w-full lg:w-auto justify-center px-5 py-2.5 bg-[#3956D4] hover:bg-[#2D3661] text-white font-black text-xs rounded-xl shadow-lg shadow-[#3956D4]/25 flex items-center space-x-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-black text-xs rounded-xl shadow-lg flex items-center space-x-1.5 transition-all ${
+              isSaving
+                ? 'bg-slate-400 cursor-not-allowed opacity-80'
+                : 'bg-[#3956D4] hover:bg-[#2D3661] shadow-[#3956D4]/25 cursor-pointer active:scale-[0.98]'
+            }`}
           >
-            <Save className="w-4 h-4 shrink-0" />
-            <span>{editingOutwardId ? 'Update Stock-Out' : 'Save Stock-Out'}</span>
+            {isSaving ? (
+              <RotateCcw className="w-4 h-4 shrink-0 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {isSaving
+                ? 'Saving Stock-Out...'
+                : editingOutwardId
+                ? 'Update Stock-Out'
+                : 'Save Stock-Out'}
+            </span>
           </button>
 
           <button

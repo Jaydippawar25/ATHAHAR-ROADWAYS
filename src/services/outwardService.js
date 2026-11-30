@@ -506,7 +506,7 @@ export const getAllOutwardItems = () => {
   return deduplicated;
 };
 
-export const createOutward = (headerData, selectedPendingItems, currentUser = 'Operator') => {
+export const createOutward = async (headerData, selectedPendingItems, currentUser = 'Operator') => {
   if (!selectedPendingItems || selectedPendingItems.length === 0) {
     throw new Error('Outward transaction must include at least one LR.');
   }
@@ -713,8 +713,6 @@ export const createOutward = (headerData, selectedPendingItems, currentUser = 'O
       };
     });
 
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems);
-    setStoredItem(STORAGE_KEYS.INWARDS, inwards);
   }
 
   outwards.push(newOutwardHeader);
@@ -724,8 +722,17 @@ export const createOutward = (headerData, selectedPendingItems, currentUser = 'O
   const updatedOutwardItems = [...newOutwardItemsList, ...outwardItems];
 
   clearOutwardCaches();
-  setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
-  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems);
+  const savePromises = [
+    setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true),
+    setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems, true),
+  ];
+  if (!isCrossOutward && updatedInwardItems) {
+    savePromises.push(
+      setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems, true),
+      setStoredItem(STORAGE_KEYS.INWARDS, inwards, true)
+    );
+  }
+  await Promise.all(savePromises);
 
   return newOutwardHeader;
 };
@@ -1014,7 +1021,7 @@ export const updateOutwardItem = (itemId, updatedFields) => {
   return true;
 };
 
-export const updateFullOutward = (outwardId, headerData, selectedPendingItems, currentUser = 'Operator') => {
+export const updateFullOutward = async (outwardId, headerData, selectedPendingItems, currentUser = 'Operator') => {
   if (!selectedPendingItems || selectedPendingItems.length === 0) {
     throw new Error('Outward transaction must include at least one LR.');
   }
@@ -1265,8 +1272,13 @@ export const updateFullOutward = (outwardId, headerData, selectedPendingItems, c
       };
     });
 
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems);
-    setStoredItem(STORAGE_KEYS.INWARDS, inwards);
+    const inwardSave = [];
+    if (!isCrossOutward) {
+      inwardSave.push(
+        setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true),
+        setStoredItem(STORAGE_KEYS.INWARDS, inwards, true)
+      );
+    }
   }
 
   const newOutwardIds = new Set(newOutwardItemsList.map((i) => i.id));
@@ -1282,8 +1294,17 @@ export const updateFullOutward = (outwardId, headerData, selectedPendingItems, c
 
   const updatedOutwardItems = [...newOutwardItemsList, ...otherOutwardItems];
 
-  setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
-  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems);
+  const savePromises = [
+    setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true),
+    setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems, true),
+  ];
+  if (!isCrossOutward) {
+    savePromises.push(
+      setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true),
+      setStoredItem(STORAGE_KEYS.INWARDS, inwards, true)
+    );
+  }
+  await Promise.all(savePromises);
 
   return outwards.find((out) => out.id === resolvedOutwardId) || updatedHeaderFields;
 };

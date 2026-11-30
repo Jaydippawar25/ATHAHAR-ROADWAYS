@@ -29,6 +29,8 @@ export const InwardCreate = () => {
   const editInwardData = location.state?.editInward || null;
   const editingInwardId = editInwardData?.id || null;
 
+  const [isSaving, setIsSaving] = useState(false);
+
   // Manifest Draft & Crash-Protection Vault
   const [isVaultOpen, setIsVaultOpen] = useState(false);
   const [restoredBanner, setRestoredBanner] = useState(null);
@@ -592,9 +594,11 @@ export const InwardCreate = () => {
   const totalPaid = allLRs.reduce((sum, item) => sum + (Number(item.paidAmount) || 0), 0);
 
   // Execute Save transaction with duplicate check / confirmation support
-  const executeSave = (shouldPrint = false, allowPendingDuplicates = false) => {
+  const executeSave = async (shouldPrint = false, allowPendingDuplicates = false) => {
+    if (isSaving) return;
     setError('');
     setSuccess('');
+    setIsSaving(true);
 
     let finalItems = allLRs
       .filter((item) => String(item.lrNo ?? '').trim() && String(item.lrNo ?? '').trim() !== '...')
@@ -606,6 +610,7 @@ export const InwardCreate = () => {
 
     if (finalItems.length === 0) {
       setError('Please enter at least one LR No. before saving or printing.');
+      setIsSaving(false);
       return;
     }
 
@@ -617,6 +622,7 @@ export const InwardCreate = () => {
         editingInwardId || editInwardData?.id || editInwardData?.inwardNo
       );
       if (duplicates.length > 0) {
+        setIsSaving(false);
         setDuplicateConfirmModal({
           isOpen: true,
           duplicates,
@@ -631,7 +637,7 @@ export const InwardCreate = () => {
       autoRegisterInwardMasters(headerData, finalItems);
 
       if (editingInwardId || editInwardData) {
-        handleUpdateFullInward(
+        await handleUpdateFullInward(
           editingInwardId || editInwardData?.inwardNo,
           headerData,
           finalItems,
@@ -640,7 +646,7 @@ export const InwardCreate = () => {
         );
         setSuccess(`Inward Receipt #${headerData.inwardNo} updated successfully!`);
       } else {
-        handleCreateInward(
+        await handleCreateInward(
           headerData,
           finalItems,
           user?.displayName || 'Operator',
@@ -681,11 +687,12 @@ export const InwardCreate = () => {
         } else {
           navigate('/all-entries', { state: { tab: location.state?.returnTab || 'inward_headers' } });
         }
-      }, 500);
+      }, 300);
     } catch (err) {
       console.error('Error saving Inward:', err);
       const msg = err.message || 'Failed to save Inward transaction.';
       setError(msg);
+      setIsSaving(false);
       alert('⚠️ Save Failed: ' + msg);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -1548,20 +1555,44 @@ export const InwardCreate = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex items-center gap-2 sm:gap-2.5 w-full lg:w-auto">
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => handleFinalSubmit(false)}
-            className="w-full lg:w-auto justify-center px-5 py-2.5 bg-[#3956D4] hover:bg-[#2D3661] text-white font-black text-xs rounded-xl shadow-lg shadow-[#3956D4]/25 flex items-center space-x-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-black text-xs rounded-xl shadow-lg flex items-center space-x-1.5 transition-all ${
+              isSaving
+                ? 'bg-slate-400 cursor-not-allowed opacity-80'
+                : 'bg-[#3956D4] hover:bg-[#2D3661] shadow-[#3956D4]/25 cursor-pointer active:scale-[0.98]'
+            }`}
           >
-            <Save className="w-4 h-4 shrink-0" />
-            <span>{editingInwardId ? 'Update Inward' : 'Save & Post to Stock'}</span>
+            {isSaving ? (
+              <RotateCcw className="w-4 h-4 shrink-0 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {isSaving
+                ? 'Saving Consignment to Database...'
+                : editingInwardId
+                ? 'Update Inward'
+                : 'Save & Post to Stock'}
+            </span>
           </button>
 
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => handleFinalSubmit(true)}
-            className="w-full lg:w-auto justify-center px-5 py-2.5 bg-[#061944] hover:bg-[#2D3661] text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 transition-all ${
+              isSaving
+                ? 'bg-slate-400 cursor-not-allowed opacity-80'
+                : 'bg-[#061944] hover:bg-[#2D3661] cursor-pointer active:scale-[0.98]'
+            }`}
           >
-            <Printer className="w-4 h-4 text-[#3956D4] shrink-0" />
-            <span>Save &amp; Print Manifest</span>
+            {isSaving ? (
+              <RotateCcw className="w-4 h-4 shrink-0 animate-spin text-white" />
+            ) : (
+              <Printer className="w-4 h-4 text-[#3956D4] shrink-0" />
+            )}
+            <span>{isSaving ? 'Saving...' : 'Save & Print Manifest'}</span>
           </button>
         </div>
 

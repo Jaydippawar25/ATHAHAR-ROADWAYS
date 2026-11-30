@@ -312,7 +312,7 @@ export const findDuplicatePendingLRs = (lrItems, defaultTransporter = '', exclud
   return duplicates;
 };
 
-export const createInward = (headerData, lrItems, currentUser = 'Operator', allowPendingDuplicates = false) => {
+export const createInward = async (headerData, lrItems, currentUser = 'Operator', allowPendingDuplicates = false) => {
   // Validate LR entries
   if (!lrItems || lrItems.length === 0) {
     throw new Error('Inward must contain at least one LR entry.');
@@ -409,8 +409,10 @@ export const createInward = (headerData, lrItems, currentUser = 'Operator', allo
   const updatedInwardItems = [...newItems, ...inwardItems];
 
   clearInwardCaches();
-  setStoredItem(STORAGE_KEYS.INWARDS, inwards);
-  setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems);
+  await Promise.all([
+    setStoredItem(STORAGE_KEYS.INWARDS, inwards, true),
+    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems, true),
+  ]);
 
   return newInwardHeader;
 };
@@ -622,7 +624,7 @@ export const updateInwardItem = (itemId, updatedFields) => {
   return true;
 };
 
-export const updateFullInward = (inwardId, headerData, lrItems, currentUser = 'Operator', allowPendingDuplicates = false) => {
+export const updateFullInward = async (inwardId, headerData, lrItems, currentUser = 'Operator', allowPendingDuplicates = false) => {
   if (!lrItems || lrItems.length === 0) {
     throw new Error('Inward must contain at least one LR entry.');
   }
@@ -828,8 +830,10 @@ export const updateFullInward = (inwardId, headerData, lrItems, currentUser = 'O
   }
 
   clearInwardCaches();
-  setStoredItem(STORAGE_KEYS.INWARDS, inwards);
-  setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems);
+  await Promise.all([
+    setStoredItem(STORAGE_KEYS.INWARDS, inwards, true),
+    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, updatedInwardItems, true),
+  ]);
 
   return inwards.find((inv) => inv.id === resolvedInwardId);
 };

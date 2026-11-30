@@ -212,6 +212,7 @@ export const OutwardCreate = () => {
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   // Load Edit Outward Data
   useEffect(() => {
@@ -483,12 +484,15 @@ export const OutwardCreate = () => {
   const totalPaid = selectedItems.reduce((sum, item) => sum + (Number(item.paidAmount) || 0), 0);
 
   // Submit Final Outward Manifest
-  const handleFinalSubmit = (shouldPrint = false) => {
+  const handleFinalSubmit = async (shouldPrint = false) => {
+    if (isSaving) return;
     setError('');
     setSuccess('');
+    setIsSaving(true);
 
     if (selectedItems.length === 0) {
       setError('Please select at least one pending LR to dispatch.');
+      setIsSaving(false);
       return;
     }
 
@@ -553,7 +557,7 @@ export const OutwardCreate = () => {
       const resolvedId = editingOutwardId || editOutwardData?.id || existingOutward?.id;
 
       if (resolvedId) {
-        handleUpdateFullOutward(
+        await handleUpdateFullOutward(
           resolvedId,
           submitHeader,
           finalItems,
@@ -561,7 +565,7 @@ export const OutwardCreate = () => {
         );
         setSuccess(`Outward Receipt #${submitHeader.outwardNo} updated successfully!`);
       } else {
-        handleCreateOutward(submitHeader, finalItems, user?.displayName || 'Operator');
+        await handleCreateOutward(submitHeader, finalItems, user?.displayName || 'Operator');
         setSuccess(`Outward Receipt #${submitHeader.outwardNo} saved successfully! Status updated to DELIVERED.`);
       }
 
@@ -591,9 +595,10 @@ export const OutwardCreate = () => {
         } else {
           navigate('/all-entries', { state: { tab: location.state?.returnTab || 'outward_headers' } });
         }
-      }, 500);
+      }, 300);
     } catch (err) {
       setError(err.message || 'Failed to save Outward transaction.');
+      setIsSaving(false);
     }
   };
 
@@ -1251,20 +1256,36 @@ export const OutwardCreate = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex items-center gap-2 sm:gap-2.5 w-full lg:w-auto">
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => handleFinalSubmit(false)}
-            className="w-full lg:w-auto justify-center px-5 py-2.5 bg-[#3956D4] hover:bg-[#2D3661] text-white font-black text-xs rounded-xl shadow-lg shadow-[#3956D4]/25 flex items-center space-x-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-black text-xs rounded-xl shadow-lg flex items-center space-x-1.5 transition-all ${
+              isSaving
+                ? 'bg-slate-400 cursor-not-allowed opacity-80'
+                : 'bg-[#3956D4] hover:bg-[#2D3661] shadow-[#3956D4]/25 cursor-pointer active:scale-[0.98]'
+            }`}
           >
             <Save className="w-4 h-4 shrink-0" />
-            <span>{editingOutwardId ? 'Update Outward' : 'Record Outward & Dispatch'}</span>
+            <span>
+              {isSaving
+                ? 'Recording Outward...'
+                : editingOutwardId
+                ? 'Update Outward'
+                : 'Record Outward & Dispatch'}
+            </span>
           </button>
 
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => handleFinalSubmit(true)}
-            className="w-full lg:w-auto justify-center px-5 py-2.5 bg-[#061944] hover:bg-[#2D3661] text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 transition-all ${
+              isSaving
+                ? 'bg-slate-400 cursor-not-allowed opacity-80'
+                : 'bg-[#061944] hover:bg-[#2D3661] cursor-pointer active:scale-[0.98]'
+            }`}
           >
             <Printer className="w-4 h-4 text-[#3956D4] shrink-0" />
-            <span>Save &amp; Print Memo</span>
+            <span>{isSaving ? 'Saving...' : 'Save & Print Memo'}</span>
           </button>
         </div>
 

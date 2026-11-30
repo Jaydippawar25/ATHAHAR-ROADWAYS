@@ -123,6 +123,31 @@ export const getStoredItem = (key, defaultVal = []) => {
 };
 
 /**
+ * Hydrate in-memory cache directly from Enterprise IndexedDB
+ * Immune to browser 5MB localStorage quota limits.
+ */
+export const hydrateMemoryFromIDB = async () => {
+  const keys = Object.values(STORAGE_KEYS);
+  for (const key of keys) {
+    try {
+      const data = await getCollectionFromIDB(key);
+      if (data !== null && data !== undefined) {
+        const current = memoryCache.get(key);
+        // Hydrate if memoryCache is empty or smaller than IDB collection
+        if (!current || (Array.isArray(data) && Array.isArray(current) && data.length > current.length)) {
+          memoryCache.set(key, data);
+        }
+      }
+    } catch (e) {
+      console.warn(`[IDB Hydration] Error loading "${key}":`, e);
+    }
+  }
+};
+
+// Immediate background warm-up of memory cache on module load
+hydrateMemoryFromIDB().catch(() => {});
+
+/**
  * Write item to memory cache AND localStorage without pushing to Firestore.
  * Used during cloud hydration and remote onSnapshot updates.
  */
@@ -133,27 +158,53 @@ export const setStoredItemLocalOnly = (key, val) => {
   try {
     localStorage.setItem(key, JSON.stringify(cleanVal));
   } catch (e) {
-    console.error(`Local storage write error for ${key}:`, e);
+    // Quota exceeded: keep light stub in localStorage without crashing
+    console.warn(`[LocalStorage Quota Exceeded] Storing only in memory & IndexedDB for "${key}".`);
+    try {
+      if (Array.isArray(cleanVal)) {
+        localStorage.setItem(key, JSON.stringify(cleanVal.slice(0, 20)));
+      }
+    } catch (e2) {}
   }
   // Dual-tier asynchronous persistence to IndexedDB (unlimited GB-scale storage, immune to 5MB localStorage limits)
-  backupCollectionToIDB(key, cleanVal).catch(() => {});
+  return backupCollectionToIDB(key, cleanVal).catch(() => {});
 };
 
 /**
  * Write item to memory cache, localStorage AND trigger debounced sync to Cloud Firestore
+ * Supports immediate: true for transactional saves that await full persistence.
  */
-export const setStoredItem = (key, val) => {
+export const setStoredItem = (key, val, immediate = false) => {
   lastLocalWriteTimes.set(key, Date.now());
   const cleanVal = Array.isArray(val) ? deduplicateCollection(key, val) : val;
   memoryCache.set(key, cleanVal);
   try {
     localStorage.setItem(key, JSON.stringify(cleanVal));
   } catch (e) {
-    console.error(`Local storage write error for ${key}:`, e);
+    console.warn(`[LocalStorage Quota Exceeded] Storing only in memory & IndexedDB for "${key}".`);
+    try {
+      if (Array.isArray(cleanVal)) {
+        localStorage.setItem(key, JSON.stringify(cleanVal.slice(0, 20)));
+      }
+    } catch (e2) {}
   }
 
   // Dual-tier asynchronous persistence to IndexedDB (unlimited GB-scale storage, immune to 5MB localStorage limits)
-  backupCollectionToIDB(key, cleanVal).catch(() => {});
+  const idbPromise = backupCollectionToIDB(key, cleanVal).catch(() => {});
+
+  // Immediate sync option for forms saving large datasets before navigation
+  if (immediate && !isApplyingRemoteUpdate) {
+    if (syncDebounceTimers.has(key)) {
+      clearTimeout(syncDebounceTimers.get(key));
+      syncDebounceTimers.delete(key);
+    }
+    return Promise.all([
+      idbPromise,
+      syncToFirestore(key, cleanVal).catch((err) =>
+        console.warn(`[Firestore Immediate Sync Warning] "${key}":`, err?.message || err)
+      ),
+    ]);
+  }
 
   // Debounce Firestore sync so rapid typing/row addition doesn't fire concurrent chunk storms
   if (!isApplyingRemoteUpdate) {
@@ -168,9 +219,15 @@ export const setStoredItem = (key, val) => {
     }, 250);
     syncDebounceTimers.set(key, timer);
   }
+
+  return idbPromise;
 };
 
-const CHUNK_SIZE = 250;
+export const setStoredItemAsync = async (key, val, immediateSync = true) => {
+  return setStoredItem(key, val, immediateSync);
+};
+
+const CHUNK_SIZE = 500;
 
 /**
  * Sync item to Cloud Firestore asynchronously
@@ -188,7 +245,7 @@ export const syncToFirestore = async (key, val) => {
     const isLargeArray = Array.isArray(val) && val.length > CHUNK_SIZE;
 
     if (isLargeArray) {
-      // 1. Chunked storage for large arrays to never exceed Firestore's 1 MiB document limit
+      // 1. Chunked storage for large arrays (500 items/chunk, well within 1 MiB limit)
       const chunkCount = Math.ceil(val.length / CHUNK_SIZE);
       const chunkPromises = [];
       for (let i = 0; i < chunkCount; i++) {
@@ -226,32 +283,6 @@ export const syncToFirestore = async (key, val) => {
         },
         { merge: true }
       );
-    }
-
-    // 2. Granular document-level write for recent items only (asynchronous batch without thread blocking)
-    if (Array.isArray(val)) {
-      const recentItems = val.slice(0, 30);
-      const batchWrites = [];
-      for (let index = 0; index < recentItems.length; index++) {
-        const item = recentItems[index];
-        if (item && (item.id || item.lrNo)) {
-          const itemDocId = String(item.id || item.lrNo || index);
-          batchWrites.push(
-            setDoc(
-              doc(db, key, itemDocId),
-              { ...item, updatedAt: new Date().toISOString() },
-              { merge: true }
-            ).catch(() => {})
-          );
-        }
-      }
-      Promise.all(batchWrites).catch(() => {});
-    } else if (typeof val === 'object' && val !== null) {
-      setDoc(
-        doc(db, key, 'current'),
-        { ...val, updatedAt: new Date().toISOString() },
-        { merge: true }
-      ).catch(() => {});
     }
   } catch (err) {
     console.warn(`[Firestore Sync Error] Collection "${key}":`, err?.message || err);
@@ -389,16 +420,18 @@ export const testFirestoreConnection = async () => {
 
 /**
  * Safe Asynchronous Hydration & Initialization:
- * 1. Checks if Cloud Firestore already has live records.
- * 2. If Firestore has data -> downloads it into local storage.
- * 3. If Firestore is empty AND local storage is empty -> initializes clean empty state.
- * 4. If Firestore is unreachable -> cleanly falls back to existing local storage.
+ * 1. Hydrates memory cache from persistent Enterprise IndexedDB first (zero-latency, unlimited quota).
+ * 2. Checks Cloud Firestore for live records and performs non-destructive merge.
+ * 3. Keeps IndexedDB and memory cache synchronized.
  */
 export const safeInitializeData = async () => {
   try {
+    // 1. Instant local hydration from enterprise IndexedDB
+    await hydrateMemoryFromIDB();
+
     let cloudHasData = false;
 
-    // Check key collections in Firestore
+    // 2. Check key collections in Firestore
     const inwardCheck = await fetchFromFirestore(STORAGE_KEYS.INWARDS);
     const mastersCheck = await fetchFromFirestore(STORAGE_KEYS.MASTERS);
 
@@ -407,37 +440,30 @@ export const safeInitializeData = async () => {
     }
 
     if (cloudHasData) {
-      // Cloud has existing data -> pull all collections from Firestore into localStorage
+      // Cloud has existing data -> pull all collections from Firestore and merge
       await pullAllFromFirestore();
 
-      // Cleanse local storage of any legacy duplicate records across collections
-      Object.values(STORAGE_KEYS).forEach((key) => {
+      // Cleanse local storage & IndexedDB of any legacy duplicate records across collections
+      for (const key of Object.values(STORAGE_KEYS)) {
         const current = getStoredItem(key, null);
         if (Array.isArray(current)) {
           const deduplicated = deduplicateCollection(key, current);
           if (deduplicated.length !== current.length) {
             setStoredItemLocalOnly(key, deduplicated);
+          } else {
+            backupCollectionToIDB(key, deduplicated).catch(() => {});
           }
         }
-      });
+      }
 
       return { success: true, source: 'firestore' };
     }
 
-    // Cloud does NOT have data yet. Check if local storage or IndexedDB has data to upload.
-    const localInwards = localStorage.getItem(STORAGE_KEYS.INWARDS);
-    const localMasters = localStorage.getItem(STORAGE_KEYS.MASTERS);
-
-    if (localInwards || localMasters) {
-      // Push existing local data to Firestore
-      await syncAllToFirestore();
-      return { success: true, source: 'localStorage' };
-    }
-
-    // Check IndexedDB Enterprise Storage backup
+    // 3. Cloud does NOT have data yet. Check if IndexedDB has data to upload.
     const idbInwards = await getCollectionFromIDB(STORAGE_KEYS.INWARDS);
-    if (Array.isArray(idbInwards) && idbInwards.length > 0) {
-      console.log(`[Storage Init] Restoring ${idbInwards.length} Inwards from IndexedDB backup.`);
+    const idbMasters = await getCollectionFromIDB(STORAGE_KEYS.MASTERS);
+    if ((Array.isArray(idbInwards) && idbInwards.length > 0) || idbMasters) {
+      console.log(`[Storage Init] Restoring from IndexedDB backup and uploading to Cloud.`);
       for (const key of Object.values(STORAGE_KEYS)) {
         const idbData = await getCollectionFromIDB(key);
         if (idbData !== null && idbData !== undefined) {
@@ -446,6 +472,15 @@ export const safeInitializeData = async () => {
       }
       await syncAllToFirestore();
       return { success: true, source: 'indexedDB' };
+    }
+
+    // 4. Check if legacy localStorage has data to migrate
+    const localInwards = localStorage.getItem(STORAGE_KEYS.INWARDS);
+    const localMasters = localStorage.getItem(STORAGE_KEYS.MASTERS);
+
+    if (localInwards || localMasters) {
+      await syncAllToFirestore();
+      return { success: true, source: 'localStorage' };
     }
 
     // Both Cloud and Local are empty -> Clean fresh initialization

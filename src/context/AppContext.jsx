@@ -45,6 +45,7 @@ import {
 } from '../services/expenseService';
 import {
   safeInitializeData,
+  hydrateMemoryFromIDB,
   subscribeToFirestore,
   pullAllFromFirestore,
   syncAllToFirestore,
@@ -190,6 +191,12 @@ export const AppProvider = ({ children }) => {
 
     const initSync = async () => {
       try {
+        // Fast instant local hydration from Enterprise IndexedDB (unlimited quota, no freeze)
+        await hydrateMemoryFromIDB();
+        if (isMounted) {
+          refreshData();
+        }
+
         setSyncStatus((prev) => ({
           ...prev,
           state: 'syncing',
@@ -335,14 +342,14 @@ export const AppProvider = ({ children }) => {
     return { success: true };
   };
 
-  const handleCreateInward = (headerData, lrItems, username, allowPendingDuplicates = false) => {
-    const res = createInward(headerData, lrItems, username, allowPendingDuplicates);
+  const handleCreateInward = async (headerData, lrItems, username, allowPendingDuplicates = false) => {
+    const res = await createInward(headerData, lrItems, username, allowPendingDuplicates);
     invalidateInwardData();
     return res;
   };
 
-  const handleUpdateFullInward = (id, headerData, lrItems, username, allowPendingDuplicates = false) => {
-    const res = updateFullInward(id, headerData, lrItems, username, allowPendingDuplicates);
+  const handleUpdateFullInward = async (id, headerData, lrItems, username, allowPendingDuplicates = false) => {
+    const res = await updateFullInward(id, headerData, lrItems, username, allowPendingDuplicates);
     invalidateInwardData();
     return res;
   };
@@ -371,14 +378,14 @@ export const AppProvider = ({ children }) => {
     return res;
   };
 
-  const handleCreateOutward = (headerData, selectedPendingItems, username) => {
-    const res = createOutward(headerData, selectedPendingItems, username);
+  const handleCreateOutward = async (headerData, selectedPendingItems, username) => {
+    const res = await createOutward(headerData, selectedPendingItems, username);
     invalidateOutwardData();
     return res;
   };
 
-  const handleUpdateFullOutward = (id, headerData, selectedPendingItems, username) => {
-    const res = updateFullOutward(id, headerData, selectedPendingItems, username);
+  const handleUpdateFullOutward = async (id, headerData, selectedPendingItems, username) => {
+    const res = await updateFullOutward(id, headerData, selectedPendingItems, username);
     invalidateOutwardData();
     return res;
   };
