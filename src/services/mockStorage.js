@@ -133,8 +133,12 @@ export const hydrateMemoryFromIDB = async () => {
       const data = await getCollectionFromIDB(key);
       if (data !== null && data !== undefined) {
         const current = memoryCache.get(key);
-        // Hydrate if memoryCache is empty or smaller than IDB collection
-        if (!current || (Array.isArray(data) && Array.isArray(current) && data.length > current.length)) {
+        // Hydrate if memoryCache is empty, or if IDB has valid object/array
+        const shouldHydrate =
+          !current ||
+          (!Array.isArray(data) && typeof data === 'object') ||
+          (Array.isArray(data) && (!Array.isArray(current) || data.length >= current.length));
+        if (shouldHydrate) {
           memoryCache.set(key, data);
         }
       }
