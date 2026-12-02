@@ -9,7 +9,7 @@ import { getTodayDateString, formatDate } from '../../utils/dateUtils';
 import { formatCurrency } from '../../utils/numberUtils';
 import { printRecordDetails } from '../../services/exportService';
 import { getNextInwardNo, getDuplicatePendingLRDetails, findDuplicatePendingLRs } from '../../services/inwardService';
-import { getActiveDraft, saveActiveDraft, clearActiveDraft } from '../../services/draftVaultService';
+import { saveActiveDraft, clearActiveDraft } from '../../services/draftVaultService';
 import { DraftVaultModal } from '../../components/common/DraftVaultModal';
 
 export const InwardCreate = () => {
@@ -33,9 +33,7 @@ export const InwardCreate = () => {
 
   // Manifest Draft & Crash-Protection Vault
   const [isVaultOpen, setIsVaultOpen] = useState(false);
-  const [restoredBanner, setRestoredBanner] = useState(null);
   const hasSavedRef = useRef(false);
-  const skipNextDraftSaveRef = useRef(false);
 
   // In-memory index of pending stock for instant O(1) duplicate checks (no disk/JSON parse freeze)
   const pendingByLR = React.useMemo(() => {
@@ -178,44 +176,9 @@ export const InwardCreate = () => {
     }
   }, [inwards, editingInwardId, editInwardData, isSaving]);
 
-  // Check for unsaved draft on mount to recover from page crashes or freezes
-  useEffect(() => {
-    if (editingInwardId || editInwardData) return;
-    try {
-      const draft = getActiveDraft('inward');
-      if (draft && draft.stagedItems && draft.stagedItems.length > 0) {
-        skipNextDraftSaveRef.current = true;
-        if (draft.headerData) {
-          setHeaderData((prev) => ({
-            ...prev,
-            ...draft.headerData,
-            inwardNo: prev.inwardNo || draft.headerData.inwardNo,
-          }));
-        }
-        setStagedItems(draft.stagedItems);
-        setItemForm((prev) => ({
-          ...prev,
-          srNo: draft.stagedItems.length + 1,
-        }));
-        setRestoredBanner({
-          count: draft.stagedItems.length,
-          savedAt: draft.savedAt,
-          memoNo: draft.headerData?.memoNo || '',
-          vehicleNo: draft.headerData?.vehicleNo || '',
-        });
-      }
-    } catch (e) {
-      console.warn('Draft auto-restore error:', e);
-    }
-  }, [editingInwardId, editInwardData]);
-
   // Real-time continuous auto-save to Draft Vault whenever stagedItems or headerData changes
   useEffect(() => {
     if (editingInwardId || editInwardData || hasSavedRef.current || isSaving) return;
-    if (skipNextDraftSaveRef.current) {
-      skipNextDraftSaveRef.current = false;
-      return;
-    }
     saveActiveDraft('inward', headerData, stagedItems);
   }, [stagedItems, headerData, editingInwardId, editInwardData, isSaving]);
 
@@ -671,7 +634,6 @@ export const InwardCreate = () => {
       hasSavedRef.current = true;
       try {
         clearActiveDraft('inward');
-        setRestoredBanner(null);
       } catch (e) {}
 
       if (shouldPrint) {
@@ -763,59 +725,6 @@ export const InwardCreate = () => {
           </div>
         </div>
       </div>
-
-      {restoredBanner && (
-        <div className="p-4 bg-emerald-50/90 border-2 border-emerald-400 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md animate-in fade-in">
-          <div className="flex items-center space-x-3 text-emerald-950">
-            <ShieldCheck className="w-6 h-6 text-emerald-600 flex-shrink-0" />
-            <div>
-              <p className="font-black text-sm text-emerald-900 flex items-center gap-2">
-                Consignment Restored Automatically ({restoredBanner.count} LRs Protected)
-                <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-200 text-emerald-800 rounded-full">
-                  Saved {restoredBanner.savedAt ? new Date(restoredBanner.savedAt).toLocaleTimeString() : 'Recently'}
-                </span>
-              </p>
-              <p className="text-xs text-emerald-800 mt-0.5">
-                All uncommitted LRs and header fields have been recovered safely into the editor.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center space-x-2 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setIsVaultOpen(true)}
-              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
-            >
-              View Vault History
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                hasSavedRef.current = false;
-                clearActiveDraft('inward');
-                setRestoredBanner(null);
-                setStagedItems([]);
-                setHeaderData({
-                  inwardNo: getNextInwardNo(inwards),
-                  date: getTodayDateString(),
-                  transporterName: '',
-                  fromStation: '',
-                  vehicleNo: '',
-                  ownerName: '',
-                  memoNo: '',
-                  driverName: '',
-                });
-                resetForm(0);
-                focusLRNoInput();
-              }}
-              className="px-3 py-2 bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 rounded-xl text-xs font-semibold transition-all cursor-pointer"
-              title="Discard this draft and start with an empty manifest"
-            >
-              Discard Draft
-            </button>
-          </div>
-        </div>
-      )}
 
       {error && (
         <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-xs font-semibold flex items-center space-x-2 shadow-2xs">
@@ -1793,12 +1702,6 @@ export const InwardCreate = () => {
               srNo: entry.stagedItems.length + 1,
             }));
           }
-          setRestoredBanner({
-            count: entry.stagedItems?.length || 0,
-            savedAt: entry.savedAt,
-            memoNo: entry.headerData?.memoNo || '',
-            vehicleNo: entry.headerData?.vehicleNo || '',
-          });
         }}
       />
     </div>
