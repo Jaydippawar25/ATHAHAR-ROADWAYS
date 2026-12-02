@@ -31,6 +31,34 @@ let idbHydrationPromise = null;
 let hasHydratedIDB = false;
 
 const PENDING_SYNC_META_KEY = 'athahar_pending_sync_keys';
+const SYNCED_WRITE_IDS_KEY = 'athahar_synced_write_ids';
+
+const getPersistedWriteIds = () => {
+  try {
+    const raw = localStorage.getItem(SYNCED_WRITE_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+};
+
+const persistSyncedWriteId = (key, writeId) => {
+  if (!writeId) return;
+  lastSyncedWriteIds.set(key, writeId);
+  try {
+    const map = getPersistedWriteIds();
+    map[key] = writeId;
+    localStorage.setItem(SYNCED_WRITE_IDS_KEY, JSON.stringify(map));
+  } catch (e) {}
+};
+
+const clearPersistedWriteIds = () => {
+  lastSyncedWriteIds.clear();
+  try {
+    localStorage.removeItem(SYNCED_WRITE_IDS_KEY);
+  } catch (e) {}
+};
 
 const getPendingSyncKeys = () => {
   try {
@@ -62,6 +90,14 @@ const clearPendingSync = (key) => {
 };
 
 const writeLocalStorageSafe = (key, cleanVal) => {
+  // Large collections (> 400 rows) live in memoryCache + IndexedDB so we never freeze the UI
+  // thread with multi-MB JSON.stringify calls or hit the 5MB localStorage quota.
+  if (Array.isArray(cleanVal) && cleanVal.length > 400) {
+    try {
+      localStorage.removeItem(key);
+    } catch (e) {}
+    return;
+  }
   try {
     localStorage.setItem(key, JSON.stringify(cleanVal));
   } catch (e) {
@@ -319,7 +355,7 @@ export const syncToFirestore = async (key, val) => {
     const cleanPayload = sanitizeForFirestore(val);
     const writeId = `w_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     lastLocalWriteIds.set(key, writeId);
-    lastSyncedWriteIds.set(key, writeId);
+    persistSyncedWriteId(key, writeId);
 
     const isLargeArray = Array.isArray(cleanPayload) && cleanPayload.length > CHUNK_SIZE;
 
@@ -413,7 +449,7 @@ if (typeof window !== 'undefined') {
 /**
  * Fetch a single key directly from Cloud Firestore
  */
-export const fetchFromFirestore = async (key) => {
+export const fetchFromFirestore = async (key, forceRefresh = false) => {
   if (!db) return { exists: false, data: null };
 
   try {
@@ -423,8 +459,27 @@ export const fetchFromFirestore = async (key) => {
 
     if (snap.exists()) {
       const snapData = snap.data();
-      if (snapData?.writeId) {
+      const persistedWriteIds = getPersistedWriteIds();
+      const localCached = memoryCache.get(key);
+      const isCountValid =
+        !Array.isArray(localCached) ||
+        !snapData?.totalCount ||
+        localCached.length === snapData.totalCount;
+
+      if (
+        !forceRefresh &&
+        snapData?.writeId &&
+        (lastSyncedWriteIds.get(key) === snapData.writeId ||
+          persistedWriteIds[key] === snapData.writeId) &&
+        localCached !== undefined &&
+        isCountValid
+      ) {
         lastSyncedWriteIds.set(key, snapData.writeId);
+        return { exists: true, data: localCached, unchanged: true };
+      }
+
+      if (snapData?.writeId) {
+        persistSyncedWriteId(key, snapData.writeId);
       }
       if (snapData?.chunked && snapData?.chunkCount) {
         // Fetch all chunks in parallel and reassemble array
@@ -473,7 +528,7 @@ export const syncAllToFirestore = async () => {
 /**
  * Bulk pull all data from Cloud Firestore in parallel for instant loading
  */
-export const pullAllFromFirestore = async () => {
+export const pullAllFromFirestore = async (forceRefresh = false) => {
   const keys = Object.values(STORAGE_KEYS);
   let pulledCount = 0;
 
@@ -482,12 +537,16 @@ export const pullAllFromFirestore = async () => {
     // Fetch all collections in parallel for instant loading speed
     const results = await Promise.all(
       keys.map(async (key) => {
-        const res = await fetchFromFirestore(key);
+        const res = await fetchFromFirestore(key, forceRefresh);
         return { key, res };
       })
     );
 
     for (const { key, res } of results) {
+      if (res.exists && res.unchanged) {
+        pulledCount++;
+        continue;
+      }
       if (res.exists && res.data !== null && res.data !== undefined) {
         // Smart merge: never lose local items that are newer or not yet in cloud!
         const localData = getStoredItem(key, null);
@@ -557,19 +616,6 @@ export const safeInitializeData = async () => {
     const pulledCount = await pullAllFromFirestore();
 
     if (pulledCount > 0) {
-      // Cleanse local storage & IndexedDB of any legacy duplicate records across collections
-      for (const key of Object.values(STORAGE_KEYS)) {
-        const current = getStoredItem(key, null);
-        if (Array.isArray(current)) {
-          const deduplicated = deduplicateCollection(key, current);
-          if (deduplicated.length !== current.length) {
-            setStoredItemLocalOnly(key, deduplicated);
-          } else {
-            backupCollectionToIDB(key, deduplicated).catch(() => {});
-          }
-        }
-      }
-
       return { success: true, source: 'firestore' };
     }
 
@@ -626,6 +672,7 @@ export const clearAllDatabaseData = async () => {
   try {
     // 1. Clear local storage keys & memory cache
     memoryCache.clear();
+    clearPersistedWriteIds();
     Object.values(STORAGE_KEYS).forEach((k) => {
       try {
         localStorage.removeItem(k);
@@ -807,7 +854,7 @@ export const subscribeToFirestore = (onKeyChange) => {
             isApplyingRemoteUpdate = true;
             try {
               if (snapData?.writeId) {
-                lastSyncedWriteIds.set(key, snapData.writeId);
+                persistSyncedWriteId(key, snapData.writeId);
               }
               setStoredItemLocalOnly(key, remoteData);
               if (typeof onKeyChange === 'function') {

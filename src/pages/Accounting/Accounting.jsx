@@ -54,14 +54,51 @@ export const Accounting = () => {
 
   const commMultiplier = (Number(commissionRate) || 0) / 100;
 
+  const itemsByInward = useMemo(() => {
+    const map = new Map();
+    for (const item of inwardItems || []) {
+      if (!item) continue;
+      const k1 = item.inwardId ? String(item.inwardId) : null;
+      const k2 = item.inwardNo ? String(item.inwardNo) : null;
+      if (k1) {
+        if (!map.has(k1)) map.set(k1, []);
+        map.get(k1).push(item);
+      }
+      if (k2 && k2 !== k1) {
+        if (!map.has(k2)) map.set(k2, []);
+        map.get(k2).push(item);
+      }
+    }
+    return map;
+  }, [inwardItems]);
+
+  const itemsByOutward = useMemo(() => {
+    const map = new Map();
+    for (const item of outwardItems || []) {
+      if (!item) continue;
+      const k1 = item.outwardId ? String(item.outwardId) : null;
+      const k2 = item.outwardNo ? String(item.outwardNo) : null;
+      if (k1) {
+        if (!map.has(k1)) map.set(k1, []);
+        map.get(k1).push(item);
+      }
+      if (k2 && k2 !== k1) {
+        if (!map.has(k2)) map.set(k2, []);
+        map.get(k2).push(item);
+      }
+    }
+    return map;
+  }, [outwardItems]);
+
   // 1. Enrich Inward receipts with live items totals and 20% Commission
   const enrichedInwards = useMemo(() => {
     return inwards
       .filter((inw) => isDateInFilter(inw.date))
       .map((inw) => {
-        const items = inwardItems.filter(
-          (item) => item.inwardId === inw.id || item.inwardNo === inw.inwardNo
-        );
+        const items =
+          (inw.id && itemsByInward.get(String(inw.id))) ||
+          (inw.inwardNo && itemsByInward.get(String(inw.inwardNo))) ||
+          [];
         const totalQty =
           items.length > 0
             ? items.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0)
@@ -102,7 +139,7 @@ export const Accounting = () => {
           items,
         };
       });
-  }, [inwards, inwardItems, isDateInFilter, commMultiplier, commissionRate]);
+  }, [inwards, itemsByInward, isDateInFilter, commMultiplier, commissionRate]);
 
   // Helper to distinguish Stock Out from Standard Outward
   const isStockOutRecord = (out) =>
@@ -113,9 +150,10 @@ export const Accounting = () => {
     return outwards
       .filter((out) => !isStockOutRecord(out) && isDateInFilter(out.date))
       .map((out) => {
-        const items = outwardItems.filter(
-          (item) => item.outwardId === out.id || item.outwardNo === out.outwardNo
-        );
+        const items =
+          (out.id && itemsByOutward.get(String(out.id))) ||
+          (out.outwardNo && itemsByOutward.get(String(out.outwardNo))) ||
+          [];
         const totalQty =
           items.length > 0
             ? items.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0)
@@ -154,16 +192,17 @@ export const Accounting = () => {
           items,
         };
       });
-  }, [outwards, outwardItems, isDateInFilter, commissionRate]);
+  }, [outwards, itemsByOutward, isDateInFilter, commissionRate]);
 
   // 3. Enrich Stock Out receipts (Cross Stock Out)
   const enrichedStockOuts = useMemo(() => {
     return outwards
       .filter((out) => isStockOutRecord(out) && isDateInFilter(out.date))
       .map((out) => {
-        const items = outwardItems.filter(
-          (item) => item.outwardId === out.id || item.outwardNo === out.outwardNo
-        );
+        const items =
+          (out.id && itemsByOutward.get(String(out.id))) ||
+          (out.outwardNo && itemsByOutward.get(String(out.outwardNo))) ||
+          [];
         const totalQty =
           items.length > 0
             ? items.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0)
@@ -202,7 +241,7 @@ export const Accounting = () => {
           items,
         };
       });
-  }, [outwards, outwardItems, isDateInFilter, commissionRate]);
+  }, [outwards, itemsByOutward, isDateInFilter, commissionRate]);
 
   // 4. Combined Inward, Outward & Stock Out Transactions
   const allTransactions = useMemo(() => {

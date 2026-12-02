@@ -316,7 +316,7 @@ export const AppProvider = ({ children }) => {
       state: 'syncing',
       message: 'Pulling records from Cloud Firestore...',
     }));
-    const count = await pullAllFromFirestore();
+    const count = await pullAllFromFirestore(true);
     refreshData();
     setSyncStatus({
       state: 'connected',

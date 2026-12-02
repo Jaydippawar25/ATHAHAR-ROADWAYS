@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileText, Eye, FileSpreadsheet, Printer, Package, Wallet, CheckCircle2 } from 'lucide-react';
 import { DataTable } from '../../components/common/DataTable';
@@ -101,44 +101,89 @@ export const Reports = () => {
     },
   ];
 
-  let rawData = inwardItems;
-  let reportTitle = 'All Inward Items Report';
+  const reportTitle =
+    reportType === 'pending'
+      ? 'Pending Stock Register'
+      : reportType === 'delivered'
+      ? 'Completed Deliveries Report'
+      : 'All Inward Items Report';
 
-  if (reportType === 'pending') {
-    rawData = pendingStock;
-    reportTitle = 'Pending Stock Register';
-  } else if (reportType === 'delivered') {
-    rawData = outwardItems;
-    reportTitle = 'Completed Deliveries Report';
-  }
+  const { currentData, totalRecords, totalPackages, totalToPay, totalPaid, totalTbb } = useMemo(() => {
+    const rawData =
+      reportType === 'pending'
+        ? pendingStock
+        : reportType === 'delivered'
+        ? outwardItems
+        : inwardItems;
 
-  const currentData = rawData.map((item) => {
-    if (item.memoNo) return item;
-    const parentInw = inwards?.find((inw) => inw.id === item.inwardId || inw.inwardNo === item.inwardNo);
-    const matchingInwItem = inwardItems?.find(
-      (inwItem) =>
-        inwItem.id === item.inwardItemId ||
-        (inwItem.lrNo === item.lrNo &&
-          (!item.outwardNo || !inwItem.outwardNo || item.outwardNo === inwItem.outwardNo) &&
-          (!item.transporterName || !inwItem.transporterName || inwItem.transporterName === item.transporterName))
-    );
+    // Build O(1) lookup Maps instead of O(N*M) nested .find() scans
+    const inwardsMap = new Map();
+    for (const inw of inwards || []) {
+      if (!inw) continue;
+      if (inw.id) inwardsMap.set(String(inw.id), inw);
+      if (inw.inwardNo) inwardsMap.set(String(inw.inwardNo), inw);
+    }
+
+    const inwardItemById = new Map();
+    const inwardItemsByLR = new Map();
+    for (const inwItem of inwardItems || []) {
+      if (!inwItem) continue;
+      if (inwItem.id) inwardItemById.set(String(inwItem.id), inwItem);
+      const lrKey = String(inwItem.lrNo ?? '').trim().toLowerCase();
+      if (lrKey) {
+        if (!inwardItemsByLR.has(lrKey)) inwardItemsByLR.set(lrKey, []);
+        inwardItemsByLR.get(lrKey).push(inwItem);
+      }
+    }
+
+    const enriched = (rawData || []).map((item) => {
+      if (item.memoNo) return item;
+      const parentInw =
+        (item.inwardId && inwardsMap.get(String(item.inwardId))) ||
+        (item.inwardNo && inwardsMap.get(String(item.inwardNo)));
+      let matchingInwItem = item.inwardItemId ? inwardItemById.get(String(item.inwardItemId)) : null;
+      if (!matchingInwItem) {
+        const candidates = inwardItemsByLR.get(String(item.lrNo ?? '').trim().toLowerCase()) || [];
+        matchingInwItem = candidates.find(
+          (inwItem) =>
+            (!item.outwardNo || !inwItem.outwardNo || item.outwardNo === inwItem.outwardNo) &&
+            (!item.transporterName || !inwItem.transporterName || inwItem.transporterName === item.transporterName)
+        );
+      }
+      return {
+        ...item,
+        memoNo: item.memoNo || matchingInwItem?.memoNo || parentInw?.memoNo || '-',
+      };
+    });
+
+    enriched.sort((a, b) => {
+      const docA = a.inwardNo && a.inwardNo !== '-' ? a.inwardNo : (a.outwardNo && a.outwardNo !== '-' ? a.outwardNo : '');
+      const docB = b.inwardNo && b.inwardNo !== '-' ? b.inwardNo : (b.outwardNo && b.outwardNo !== '-' ? b.outwardNo : '');
+      const cmp = compareDescendingDocNo(docA, docB, a.inwardDate || a.date, b.inwardDate || b.date, a.id, b.id);
+      if (cmp !== 0) return cmp;
+      return parseNumericCode(b.lrNo) - parseNumericCode(a.lrNo);
+    });
+
+    let pkgSum = 0;
+    let toPaySum = 0;
+    let paidSum = 0;
+    let tbbSum = 0;
+    for (const item of enriched) {
+      pkgSum += Number(item.pkg) || 0;
+      toPaySum += Number(item.toPayAmount) || 0;
+      paidSum += Number(item.paidAmount) || 0;
+      tbbSum += Number(item.tbbAmount) || 0;
+    }
+
     return {
-      ...item,
-      memoNo: item.memoNo || matchingInwItem?.memoNo || parentInw?.memoNo || '-',
+      currentData: enriched,
+      totalRecords: enriched.length,
+      totalPackages: pkgSum,
+      totalToPay: toPaySum,
+      totalPaid: paidSum,
+      totalTbb: tbbSum,
     };
-  }).sort((a, b) => {
-    const docA = a.inwardNo && a.inwardNo !== '-' ? a.inwardNo : (a.outwardNo && a.outwardNo !== '-' ? a.outwardNo : '');
-    const docB = b.inwardNo && b.inwardNo !== '-' ? b.inwardNo : (b.outwardNo && b.outwardNo !== '-' ? b.outwardNo : '');
-    const cmp = compareDescendingDocNo(docA, docB, a.inwardDate || a.date, b.inwardDate || b.date, a.id, b.id);
-    if (cmp !== 0) return cmp;
-    return parseNumericCode(b.lrNo) - parseNumericCode(a.lrNo);
-  });
-
-  const totalRecords = currentData.length;
-  const totalPackages = currentData.reduce((sum, item) => sum + (Number(item.pkg) || 0), 0);
-  const totalToPay = currentData.reduce((sum, item) => sum + (Number(item.toPayAmount) || 0), 0);
-  const totalPaid = currentData.reduce((sum, item) => sum + (Number(item.paidAmount) || 0), 0);
-  const totalTbb = currentData.reduce((sum, item) => sum + (Number(item.tbbAmount) || 0), 0);
+  }, [reportType, inwardItems, pendingStock, outwardItems, inwards]);
 
   return (
     <div className="space-y-6">

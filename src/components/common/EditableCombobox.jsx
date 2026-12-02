@@ -55,7 +55,7 @@ export const EditableCombobox = forwardRef(
       autoFocus = false,
       title = '',
       masterCategory,
-      autoSaveMaster = false,
+      autoSaveMaster: _autoSaveMaster = false,
     },
     ref
   ) => {
@@ -64,13 +64,7 @@ export const EditableCombobox = forwardRef(
     const containerRef = useRef(null);
     const internalInputRef = useRef(null);
 
-    // Safely retrieve AppContext
-    let appCtx = null;
-    try {
-      appCtx = useApp();
-    } catch (e) {
-      // Gracefully handle if mounted outside AppProvider
-    }
+    const appCtx = useApp();
 
     const resolvedCategory = masterCategory || (name ? FIELD_TO_MASTER_CATEGORY[name] : null);
 
@@ -379,32 +373,39 @@ export const EditableCombobox = forwardRef(
             )}
 
             {filteredOptions.length > 0 ? (
-              filteredOptions.map((opt, idx) => {
-                const isSelected =
-                  String(opt.value).trim().toLowerCase() ===
-                  String(value || '').trim().toLowerCase();
-                const isHighlighted = idx === highlightedIndex;
+              <>
+                {filteredOptions.slice(0, 60).map((opt, idx) => {
+                  const isSelected =
+                    String(opt.value).trim().toLowerCase() ===
+                    String(value || '').trim().toLowerCase();
+                  const isHighlighted = idx === highlightedIndex;
 
-                return (
-                  <div
-                    key={opt.key || idx}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
-                    onClick={() => handleSelectOption(opt.value)}
-                    className={`px-3 py-2 flex items-center justify-between cursor-pointer transition-colors ${
-                      isHighlighted
-                        ? 'bg-[#3956D4]/15 text-[#061944] font-extrabold'
-                        : isSelected
-                        ? 'bg-[#3956D4]/10 text-[#3956D4] font-bold'
-                        : 'text-[#2D3661] hover:bg-[#F6F7F9]'
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {isSelected && (
-                      <Check className="w-3.5 h-3.5 text-[#3956D4] ml-2 shrink-0" />
-                    )}
+                  return (
+                    <div
+                      key={opt.key || idx}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => handleSelectOption(opt.value)}
+                      className={`px-3 py-2 flex items-center justify-between cursor-pointer transition-colors ${
+                        isHighlighted
+                          ? 'bg-[#3956D4]/15 text-[#061944] font-extrabold'
+                          : isSelected
+                          ? 'bg-[#3956D4]/10 text-[#3956D4] font-bold'
+                          : 'text-[#2D3661] hover:bg-[#F6F7F9]'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {isSelected && (
+                        <Check className="w-3.5 h-3.5 text-[#3956D4] ml-2 shrink-0" />
+                      )}
+                    </div>
+                  );
+                })}
+                {filteredOptions.length > 60 && (
+                  <div className="px-3 py-1.5 text-[10px] text-slate-400 font-semibold border-t border-slate-100 bg-slate-50">
+                    Showing 60 of {filteredOptions.length} — type to filter
                   </div>
-                );
-              })
+                )}
+              </>
             ) : isCustomValue ? (
               <div className="px-3 py-2 text-slate-500 font-medium text-[11px] bg-[#F6F7F9] flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
