@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Search, FileSpreadsheet, FileText, Calendar, MapPin, Tag, Truck } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Search, FileSpreadsheet, FileText, Calendar, MapPin, Tag, Truck, ChevronLeft, ChevronRight } from 'lucide-react';
 import { StatusBadge } from './StatusBadge';
 import { formatDate } from '../../utils/dateUtils';
 import { formatCurrency } from '../../utils/numberUtils';
@@ -20,6 +20,7 @@ export const DataTable = ({
   compact = false,
   tableLayout = 'auto',
   className = '',
+  defaultPageSize = 50,
 }) => {
   const isCompact = compact || (columns && columns.length >= 10);
 
@@ -32,132 +33,160 @@ export const DataTable = ({
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [consignerFilter, setConsignerFilter] = useState('ALL');
   const [consigneeFilter, setConsigneeFilter] = useState('ALL');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(defaultPageSize);
 
-  // Extract transporter options dynamically from data rows
-  const transporterOptions = Array.from(
-    new Set(
-      data
-        .flatMap((row) => [row.transporterName, row.transporter, row.transporters])
-        .filter(Boolean)
-        .map((s) => (typeof s === 'string' ? s.trim() : ''))
-        .filter((s) => s && s !== '-')
-    )
-  ).sort((a, b) => a.localeCompare(b));
+  // Extract filter dropdown options once per data change
+  const { transporterOptions, stationOptions, consignerOptions, consigneeOptions } = useMemo(() => {
+    const transporters = new Set();
+    const stations = new Set();
+    const consigners = new Set();
+    const consignees = new Set();
 
-  // Extract station options dynamically from data rows
-  const stationOptions = Array.from(
-    new Set(
-      data
-        .flatMap((row) => [row.from, row.ctTo, row.toStation, row.station, row.fromStation])
-        .filter(Boolean)
-    )
-  );
-
-  // Extract consigner & consignee options dynamically from data rows
-  const consignerOptions = Array.from(
-    new Set(
-      data
-        .flatMap((row) => {
-          const val = row.consignorName || row.consignor || row.consigners;
-          if (typeof val === 'string') return val.split(', ');
-          return [];
-        })
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
-
-  const consigneeOptions = Array.from(
-    new Set(
-      data
-        .flatMap((row) => {
-          const val = row.consigneeName || row.consignee || row.consignees;
-          if (typeof val === 'string') return val.split(', ');
-          return [];
-        })
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
-
-  const filteredData = data.filter((row) => {
-    // 1. Search term filter
-    if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
-      const matchesSearch = Object.values(row).some((val) =>
-        String(val || '').toLowerCase().includes(term)
-      );
-      if (!matchesSearch) return false;
-    }
-
-    // 2. Date Filter
-    if (dateFilter !== 'ALL') {
-      const rowDateStr = row.date || row.inwardDate || row.outwardDate || row.createdAt;
-      if (rowDateStr) {
-        const rowDateStrClean = String(rowDateStr).split('T')[0];
-        const todayStr = new Date().toISOString().split('T')[0];
-
-        if (dateFilter === 'TODAY') {
-          if (rowDateStrClean !== todayStr) return false;
-        } else if (dateFilter === 'THIS_WEEK') {
-          const rowDateObj = new Date(rowDateStrClean);
-          const todayObj = new Date();
-          const diffDays = (todayObj - rowDateObj) / (1000 * 60 * 60 * 24);
-          if (diffDays < 0 || diffDays > 7) return false;
-        } else if (dateFilter === 'THIS_MONTH') {
-          const rowDateObj = new Date(rowDateStrClean);
-          const todayObj = new Date();
-          const isSameMonth =
-            rowDateObj.getMonth() === todayObj.getMonth() &&
-            rowDateObj.getFullYear() === todayObj.getFullYear();
-          if (!isSameMonth) return false;
-        } else if (dateFilter === 'CUSTOM') {
-          if (startDate && rowDateStrClean < startDate) return false;
-          if (endDate && rowDateStrClean > endDate) return false;
+    for (const row of data) {
+      if (!row) continue;
+      for (const t of [row.transporterName, row.transporter, row.transporters]) {
+        if (typeof t === 'string') {
+          const clean = t.trim();
+          if (clean && clean !== '-') transporters.add(clean);
+        }
+      }
+      for (const s of [row.from, row.ctTo, row.toStation, row.station, row.fromStation]) {
+        if (s) stations.add(s);
+      }
+      const cnor = row.consignorName || row.consignor || row.consigners;
+      if (typeof cnor === 'string' && cnor) {
+        for (const part of cnor.split(', ')) {
+          const clean = part.trim();
+          if (clean) consigners.add(clean);
+        }
+      }
+      const cnee = row.consigneeName || row.consignee || row.consignees;
+      if (typeof cnee === 'string' && cnee) {
+        for (const part of cnee.split(', ')) {
+          const clean = part.trim();
+          if (clean) consignees.add(clean);
         }
       }
     }
 
-    // 3. Transporter Filter
-    if (transporterFilter !== 'ALL') {
-      const rowTransporter = String(row.transporterName || row.transporter || row.transporters || '');
-      if (!rowTransporter.toLowerCase().includes(transporterFilter.toLowerCase())) return false;
-    }
+    return {
+      transporterOptions: Array.from(transporters).sort((a, b) => a.localeCompare(b)),
+      stationOptions: Array.from(stations),
+      consignerOptions: Array.from(consigners),
+      consigneeOptions: Array.from(consignees),
+    };
+  }, [data]);
 
-    // 4. Station Filter
-    if (stationFilter !== 'ALL') {
-      const rowStations = [
-        row.from,
-        row.ctTo,
-        row.toStation,
-        row.station,
-        row.fromStation,
-      ]
-        .filter(Boolean)
-        .map((s) => String(s).toLowerCase());
-      if (!rowStations.some((s) => s.includes(stationFilter.toLowerCase()))) return false;
-    }
+  const filteredData = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const todayStr = dateFilter === 'TODAY' ? new Date().toISOString().split('T')[0] : '';
+    const todayObj = dateFilter === 'THIS_WEEK' || dateFilter === 'THIS_MONTH' ? new Date() : null;
+    const transporterTerm = transporterFilter !== 'ALL' ? transporterFilter.toLowerCase() : '';
+    const stationTerm = stationFilter !== 'ALL' ? stationFilter.toLowerCase() : '';
+    const consignerTerm = consignerFilter !== 'ALL' ? consignerFilter.toLowerCase() : '';
+    const consigneeTerm = consigneeFilter !== 'ALL' ? consigneeFilter.toLowerCase() : '';
 
-    // 4. Status Filter
-    if (statusFilter !== 'ALL') {
-      const rowStatus = String(row.status || '').toUpperCase();
-      if (rowStatus !== statusFilter) return false;
-    }
+    return data.filter((row) => {
+      if (term) {
+        let matchesSearch = false;
+        for (const val of Object.values(row)) {
+          if (val !== null && val !== undefined && String(val).toLowerCase().includes(term)) {
+            matchesSearch = true;
+            break;
+          }
+        }
+        if (!matchesSearch) return false;
+      }
 
-    // 5. Consigner Filter
-    if (consignerFilter !== 'ALL') {
-      const rowConsigner = String(row.consignorName || row.consignor || row.consigners || '');
-      if (!rowConsigner.toLowerCase().includes(consignerFilter.toLowerCase())) return false;
-    }
+      if (dateFilter !== 'ALL') {
+        const rowDateStr = row.date || row.inwardDate || row.outwardDate || row.createdAt;
+        if (rowDateStr) {
+          const rowDateStrClean = String(rowDateStr).split('T')[0];
 
-    // 6. Consignee Filter
-    if (consigneeFilter !== 'ALL') {
-      const rowConsignee = String(row.consigneeName || row.consignee || row.consignees || '');
-      if (!rowConsignee.toLowerCase().includes(consigneeFilter.toLowerCase())) return false;
-    }
+          if (dateFilter === 'TODAY') {
+            if (rowDateStrClean !== todayStr) return false;
+          } else if (dateFilter === 'THIS_WEEK') {
+            const diffDays = (todayObj - new Date(rowDateStrClean)) / (1000 * 60 * 60 * 24);
+            if (diffDays < 0 || diffDays > 7) return false;
+          } else if (dateFilter === 'THIS_MONTH') {
+            const rowDateObj = new Date(rowDateStrClean);
+            const isSameMonth =
+              rowDateObj.getMonth() === todayObj.getMonth() &&
+              rowDateObj.getFullYear() === todayObj.getFullYear();
+            if (!isSameMonth) return false;
+          } else if (dateFilter === 'CUSTOM') {
+            if (startDate && rowDateStrClean < startDate) return false;
+            if (endDate && rowDateStrClean > endDate) return false;
+          }
+        }
+      }
 
-    return true;
-  });
+      if (transporterTerm) {
+        const rowTransporter = String(row.transporterName || row.transporter || row.transporters || '');
+        if (!rowTransporter.toLowerCase().includes(transporterTerm)) return false;
+      }
+
+      if (stationTerm) {
+        const rowStations = [row.from, row.ctTo, row.toStation, row.station, row.fromStation];
+        if (!rowStations.some((s) => s && String(s).toLowerCase().includes(stationTerm))) return false;
+      }
+
+      if (statusFilter !== 'ALL') {
+        if (String(row.status || '').toUpperCase() !== statusFilter) return false;
+      }
+
+      if (consignerTerm) {
+        const rowConsigner = String(row.consignorName || row.consignor || row.consigners || '');
+        if (!rowConsigner.toLowerCase().includes(consignerTerm)) return false;
+      }
+
+      if (consigneeTerm) {
+        const rowConsignee = String(row.consigneeName || row.consignee || row.consignees || '');
+        if (!rowConsignee.toLowerCase().includes(consigneeTerm)) return false;
+      }
+
+      return true;
+    });
+  }, [
+    data,
+    searchTerm,
+    dateFilter,
+    startDate,
+    endDate,
+    transporterFilter,
+    stationFilter,
+    statusFilter,
+    consignerFilter,
+    consigneeFilter,
+  ]);
+
+  // Reset to page 1 when filters or dataset change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    data,
+    searchTerm,
+    dateFilter,
+    startDate,
+    endDate,
+    transporterFilter,
+    stationFilter,
+    statusFilter,
+    consignerFilter,
+    consigneeFilter,
+    pageSize,
+  ]);
+
+  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(filteredData.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = pageSize === 'ALL' ? 0 : (safePage - 1) * pageSize;
+  const paginatedData = useMemo(
+    () => (pageSize === 'ALL' ? filteredData : filteredData.slice(startIndex, startIndex + pageSize)),
+    [filteredData, pageSize, startIndex]
+  );
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const handleSelectAllChange = (e) => {
     if (onSelectAll) {
@@ -166,9 +195,9 @@ export const DataTable = ({
   };
 
   const isAllSelected =
-    filteredData.length > 0 && filteredData.every((r) => selectedIds.includes(r.id));
+    filteredData.length > 0 && filteredData.every((r) => selectedIdSet.has(r.id));
   const isSomeSelected =
-    filteredData.some((r) => selectedIds.includes(r.id)) && !isAllSelected;
+    filteredData.some((r) => selectedIdSet.has(r.id)) && !isAllSelected;
 
   // Determine which columns are numeric totals
   const isTotalColumn = (col) => {
@@ -406,13 +435,13 @@ export const DataTable = ({
 
       {/* Mobile Card View (NO Horizontal Scroll on Mobile Screens) */}
       <div className="sm:hidden divide-y divide-slate-100 bg-white">
-        {filteredData.length === 0 ? (
+        {paginatedData.length === 0 ? (
           <div className="p-8 text-center text-slate-400 font-medium text-xs">
             No records found matching filters.
           </div>
         ) : (
-          filteredData.map((row, rowIdx) => {
-            const isRowSelected = selectedIds.includes(row.id);
+          paginatedData.map((row, rowIdx) => {
+            const isRowSelected = selectedIdSet.has(row.id);
             const actionCol = columns.find((c) => c.key === 'actions');
             const dataCols = columns.filter((c) => c.key !== 'actions');
             const primaryCol = dataCols[0];
@@ -524,7 +553,7 @@ export const DataTable = ({
           </thead>
 
           <tbody className="divide-y divide-[#E1E5EE]">
-            {filteredData.length === 0 ? (
+            {paginatedData.length === 0 ? (
               <tr>
                 <td
                   colSpan={columns.length + (selectable ? 1 : 0)}
@@ -534,8 +563,8 @@ export const DataTable = ({
                 </td>
               </tr>
             ) : (
-              filteredData.map((row, rowIdx) => {
-                const isRowSelected = selectedIds.includes(row.id);
+              paginatedData.map((row, rowIdx) => {
+                const isRowSelected = selectedIdSet.has(row.id);
                 return (
                   <tr
                     key={row.id || rowIdx}
@@ -734,6 +763,78 @@ export const DataTable = ({
           })()}
         </table>
       </div>
+
+      {/* Pagination Controls Bar */}
+      {filteredData.length > 0 && (
+        <div className="px-3 sm:px-4 py-2.5 bg-[#F6F7F9] border-t border-[#E1E5EE] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#2D3661]">
+          <div className="flex items-center space-x-2 font-semibold">
+            <span>
+              Showing{' '}
+              <strong className="text-[#061944]">
+                {startIndex + 1}–{Math.min(startIndex + paginatedData.length, filteredData.length)}
+              </strong>{' '}
+              of <strong className="text-[#061944]">{filteredData.length}</strong> records
+            </span>
+            <select
+              value={pageSize}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPageSize(val === 'ALL' ? 'ALL' : Number(val));
+              }}
+              className="px-2 py-1 bg-white border border-[#E1E5EE] rounded-lg font-bold text-[#061944] focus:outline-none focus:ring-2 focus:ring-[#3956D4] text-xs cursor-pointer"
+              aria-label="Rows per page"
+            >
+              <option value={25}>25 / page</option>
+              <option value={50}>50 / page</option>
+              <option value={100}>100 / page</option>
+              <option value={250}>250 / page</option>
+              <option value="ALL">All ({filteredData.length})</option>
+            </select>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex items-center space-x-1.5 font-bold">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage(1)}
+                className="px-2 py-1 bg-white border border-[#E1E5EE] rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                First
+              </button>
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="p-1 bg-white border border-[#E1E5EE] rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                title="Previous Page"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-2.5 py-1 bg-white border border-[#E1E5EE] rounded-lg text-[#061944]">
+                Page {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="p-1 bg-white border border-[#E1E5EE] rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                title="Next Page"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage(totalPages)}
+                className="px-2 py-1 bg-white border border-[#E1E5EE] rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                Last
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

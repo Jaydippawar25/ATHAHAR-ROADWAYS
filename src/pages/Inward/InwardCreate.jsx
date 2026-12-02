@@ -34,6 +34,8 @@ export const InwardCreate = () => {
   // Manifest Draft & Crash-Protection Vault
   const [isVaultOpen, setIsVaultOpen] = useState(false);
   const [restoredBanner, setRestoredBanner] = useState(null);
+  const hasSavedRef = useRef(false);
+  const skipNextDraftSaveRef = useRef(false);
 
   // In-memory index of pending stock for instant O(1) duplicate checks (no disk/JSON parse freeze)
   const pendingByLR = React.useMemo(() => {
@@ -164,6 +166,7 @@ export const InwardCreate = () => {
 
   // Keep inwardNo in sync with next available serial number when creating new inward
   useEffect(() => {
+    if (hasSavedRef.current || isSaving) return;
     if (!editingInwardId && !editInwardData) {
       const nextNo = getNextInwardNo(inwards);
       setHeaderData((prev) => {
@@ -173,7 +176,7 @@ export const InwardCreate = () => {
         return prev;
       });
     }
-  }, [inwards, editingInwardId, editInwardData]);
+  }, [inwards, editingInwardId, editInwardData, isSaving]);
 
   // Check for unsaved draft on mount to recover from page crashes or freezes
   useEffect(() => {
@@ -181,6 +184,7 @@ export const InwardCreate = () => {
     try {
       const draft = getActiveDraft('inward');
       if (draft && draft.stagedItems && draft.stagedItems.length > 0) {
+        skipNextDraftSaveRef.current = true;
         if (draft.headerData) {
           setHeaderData((prev) => ({
             ...prev,
@@ -189,6 +193,10 @@ export const InwardCreate = () => {
           }));
         }
         setStagedItems(draft.stagedItems);
+        setItemForm((prev) => ({
+          ...prev,
+          srNo: draft.stagedItems.length + 1,
+        }));
         setRestoredBanner({
           count: draft.stagedItems.length,
           savedAt: draft.savedAt,
@@ -203,9 +211,13 @@ export const InwardCreate = () => {
 
   // Real-time continuous auto-save to Draft Vault whenever stagedItems or headerData changes
   useEffect(() => {
-    if (editingInwardId || editInwardData) return;
+    if (editingInwardId || editInwardData || hasSavedRef.current || isSaving) return;
+    if (skipNextDraftSaveRef.current) {
+      skipNextDraftSaveRef.current = false;
+      return;
+    }
     saveActiveDraft('inward', headerData, stagedItems);
-  }, [stagedItems, headerData, editingInwardId, editInwardData]);
+  }, [stagedItems, headerData, editingInwardId, editInwardData, isSaving]);
 
   // Prevent accidental page close or refresh when unsaved LRs exist
   useEffect(() => {
@@ -655,7 +667,8 @@ export const InwardCreate = () => {
         setSuccess(`Inward Receipt #${headerData.inwardNo} saved successfully!`);
       }
 
-      // Clear draft upon successful database save
+      // Lock out auto-save and clear draft upon successful database save
+      hasSavedRef.current = true;
       try {
         clearActiveDraft('inward');
         setRestoredBanner(null);
@@ -778,10 +791,22 @@ export const InwardCreate = () => {
             <button
               type="button"
               onClick={() => {
+                hasSavedRef.current = false;
                 clearActiveDraft('inward');
                 setRestoredBanner(null);
                 setStagedItems([]);
+                setHeaderData({
+                  inwardNo: getNextInwardNo(inwards),
+                  date: getTodayDateString(),
+                  transporterName: '',
+                  fromStation: '',
+                  vehicleNo: '',
+                  ownerName: '',
+                  memoNo: '',
+                  driverName: '',
+                });
                 resetForm(0);
+                focusLRNoInput();
               }}
               className="px-3 py-2 bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 rounded-xl text-xs font-semibold transition-all cursor-pointer"
               title="Discard this draft and start with an empty manifest"
@@ -1753,6 +1778,7 @@ export const InwardCreate = () => {
         onClose={() => setIsVaultOpen(false)}
         type="inward"
         onRestoreDraft={(entry) => {
+          hasSavedRef.current = false;
           if (entry.headerData) {
             setHeaderData((prev) => ({
               ...prev,
@@ -1761,6 +1787,11 @@ export const InwardCreate = () => {
           }
           if (entry.stagedItems) {
             setStagedItems(entry.stagedItems);
+            setEditingIndex(null);
+            setItemForm((prev) => ({
+              ...prev,
+              srNo: entry.stagedItems.length + 1,
+            }));
           }
           setRestoredBanner({
             count: entry.stagedItems?.length || 0,

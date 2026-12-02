@@ -58,6 +58,7 @@ export const OutwardCreate = () => {
   const [selectedItems, setSelectedItems] = useState([]);
   const [editingIndex, setEditingIndex] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [showAllPending, setShowAllPending] = useState(false);
 
   // Combine pendingStock with items currently in editOutward so they show up in the godown picker
   // Deduplicate strictly by canonical identity (inwardNo + transporter + lrNo) so duplicate cards never appear
@@ -888,76 +889,89 @@ export const OutwardCreate = () => {
               No pending godown stock LRs matching search term.
             </div>
           ) : (
-            filteredPendingStock.map((item) => {
-              const isSelected = selectedItems.some((s) => s.id === item.id);
-              const amt = Number(item.paidAmount) > 0 ? item.paidAmount : Number(item.tbbAmount) > 0 ? item.tbbAmount : (item.toPayAmount || 0);
-              const payLabel = Number(item.paidAmount) > 0 ? 'Paid' : Number(item.tbbAmount) > 0 ? 'TBB' : 'ToPay';
+            <>
+              {(showAllPending ? filteredPendingStock : filteredPendingStock.slice(0, 80)).map((item) => {
+                const isSelected = selectedItems.some((s) => s.id === item.id);
+                const amt = Number(item.paidAmount) > 0 ? item.paidAmount : Number(item.tbbAmount) > 0 ? item.tbbAmount : (item.toPayAmount || 0);
+                const payLabel = Number(item.paidAmount) > 0 ? 'Paid' : Number(item.tbbAmount) > 0 ? 'TBB' : 'ToPay';
 
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => toggleSelectPendingLR(item)}
-                  className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between group ${
-                    isSelected
-                      ? 'border-[#1d4ed8] bg-blue-50/50 shadow-2xs'
-                      : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50/50'
-                  }`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center space-x-2">
-                      <span className="font-extrabold text-[#1d4ed8] text-xs sm:text-sm tracking-tight">
-                        {item.lrNo}
-                      </span>
-                      {searchTerm.trim() &&
-                        (String(item.lrNo || '').trim().toLowerCase() === searchTerm.trim().toLowerCase() ||
-                          String(item.lrNo || '').trim().toLowerCase() ===
-                            searchTerm.trim().toLowerCase().replace(/^(lr|lrno|lr\s*no\.?|#)[\s:-]*/i, '')) && (
-                        <span className="bg-emerald-50 text-emerald-700 border border-emerald-300 font-extrabold text-[9px] px-1.5 py-0.5 rounded uppercase tracking-wider">
-                          Exact Match
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => toggleSelectPendingLR(item)}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between group ${
+                      isSelected
+                        ? 'border-[#1d4ed8] bg-blue-50/50 shadow-2xs'
+                        : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50/50'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center space-x-2">
+                        <span className="font-extrabold text-[#1d4ed8] text-xs sm:text-sm tracking-tight">
+                          {item.lrNo}
                         </span>
-                      )}
-                      {item.transporterName && item.transporterName !== '-' && (
-                        <span className="bg-blue-50 text-blue-700 border border-blue-200 font-extrabold text-[10px] px-2 py-0.5 rounded uppercase tracking-wider">
-                          {item.transporterName}
+                        {searchTerm.trim() &&
+                          (String(item.lrNo || '').trim().toLowerCase() === searchTerm.trim().toLowerCase() ||
+                            String(item.lrNo || '').trim().toLowerCase() ===
+                              searchTerm.trim().toLowerCase().replace(/^(lr|lrno|lr\s*no\.?|#)[\s:-]*/i, '')) && (
+                          <span className="bg-emerald-50 text-emerald-700 border border-emerald-300 font-extrabold text-[9px] px-1.5 py-0.5 rounded uppercase tracking-wider">
+                            Exact Match
+                          </span>
+                        )}
+                        {item.transporterName && item.transporterName !== '-' && (
+                          <span className="bg-blue-50 text-blue-700 border border-blue-200 font-extrabold text-[10px] px-2 py-0.5 rounded uppercase tracking-wider">
+                            {item.transporterName}
+                          </span>
+                        )}
+                        <span className="bg-slate-100 text-slate-700 font-extrabold text-[10px] px-2 py-0.5 rounded uppercase tracking-wider">
+                          {item.ctTo || item.destinationStation || 'SANGLI'}
                         </span>
-                      )}
-                      <span className="bg-slate-100 text-slate-700 font-extrabold text-[10px] px-2 py-0.5 rounded uppercase tracking-wider">
-                        {item.ctTo || item.destinationStation || 'SANGLI'}
-                      </span>
-                      {item.memoNo && (
-                        <span className="bg-slate-100 text-slate-500 font-mono text-[10px] px-1.5 py-0.5 rounded">
-                          {item.memoNo}
+                        {item.memoNo && (
+                          <span className="bg-slate-100 text-slate-500 font-mono text-[10px] px-1.5 py-0.5 rounded">
+                            {item.memoNo}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-xs font-bold text-slate-700 uppercase tracking-tight">
+                        {item.consignorName || 'SELF'} &rarr; {item.consigneeName || 'RECEIVER'}
+                      </div>
+
+                      <div className="text-xs text-slate-400 font-semibold space-x-2">
+                        <span>{item.pkg || 1} Pkgs</span>
+                        <span>&bull;</span>
+                        <span className={payLabel === 'ToPay' ? 'text-amber-700 font-bold' : 'text-slate-600'}>
+                          {formatCurrency(amt)} ({payLabel})
                         </span>
-                      )}
+                      </div>
                     </div>
 
-                    <div className="text-xs font-bold text-slate-700 uppercase tracking-tight">
-                      {item.consignorName || 'SELF'} &rarr; {item.consigneeName || 'RECEIVER'}
-                    </div>
-
-                    <div className="text-xs text-slate-400 font-semibold space-x-2">
-                      <span>{item.pkg || 1} Pkgs</span>
-                      <span>&bull;</span>
-                      <span className={payLabel === 'ToPay' ? 'text-amber-700 font-bold' : 'text-slate-600'}>
-                        {formatCurrency(amt)} ({payLabel})
-                      </span>
+                    <div className="flex-shrink-0 ml-4">
+                      <div
+                        className={`w-6 h-6 rounded-full flex items-center justify-center transition-all ${
+                          isSelected
+                            ? 'bg-[#1d4ed8] border-2 border-[#1d4ed8] text-white font-black text-xs shadow-xs'
+                            : 'border-2 border-slate-300 bg-white group-hover:border-slate-400'
+                        }`}
+                      >
+                        {isSelected && '✓'}
+                      </div>
                     </div>
                   </div>
-
-                  <div className="flex-shrink-0 ml-4">
-                    <div
-                      className={`w-6 h-6 rounded-full flex items-center justify-center transition-all ${
-                        isSelected
-                          ? 'bg-[#1d4ed8] border-2 border-[#1d4ed8] text-white font-black text-xs shadow-xs'
-                          : 'border-2 border-slate-300 bg-white group-hover:border-slate-400'
-                      }`}
-                    >
-                      {isSelected && '✓'}
-                    </div>
-                  </div>
+                );
+              })}
+              {!showAllPending && filteredPendingStock.length > 80 && (
+                <div className="pt-1 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPending(true)}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                  >
+                    Show All {filteredPendingStock.length} Pending LRs (showing first 80)
+                  </button>
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
       </div>

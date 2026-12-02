@@ -21,10 +21,58 @@ let isApplyingRemoteUpdate = false;
 const memoryCache = new Map();
 // Tracking client write tokens to ignore self-echoes from Firestore onSnapshot
 const lastLocalWriteIds = new Map();
+// Tracking last synced remote writeId to skip duplicate initial/redundant chunk fetches
+const lastSyncedWriteIds = new Map();
 // Tracking client write timestamps to prevent stale snapshot overwrites
 const lastLocalWriteTimes = new Map();
 // Debounce timers per collection to prevent network and thread saturation
 const syncDebounceTimers = new Map();
+let idbHydrationPromise = null;
+let hasHydratedIDB = false;
+
+const PENDING_SYNC_META_KEY = 'athahar_pending_sync_keys';
+
+const getPendingSyncKeys = () => {
+  try {
+    const raw = localStorage.getItem(PENDING_SYNC_META_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+};
+
+const markPendingSync = (key) => {
+  try {
+    const keys = new Set(getPendingSyncKeys());
+    keys.add(key);
+    localStorage.setItem(PENDING_SYNC_META_KEY, JSON.stringify(Array.from(keys)));
+  } catch (e) {}
+};
+
+const clearPendingSync = (key) => {
+  try {
+    const keys = getPendingSyncKeys().filter((k) => k !== key);
+    if (keys.length === 0) {
+      localStorage.removeItem(PENDING_SYNC_META_KEY);
+    } else {
+      localStorage.setItem(PENDING_SYNC_META_KEY, JSON.stringify(keys));
+    }
+  } catch (e) {}
+};
+
+const writeLocalStorageSafe = (key, cleanVal) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(cleanVal));
+  } catch (e) {
+    // Quota exceeded: remove overflowing key from localStorage rather than writing a truncated 20-item stub;
+    // IndexedDB + memoryCache remain the authoritative unlimited local store.
+    console.warn(`[LocalStorage Quota Exceeded] Storing only in memory & IndexedDB for "${key}".`);
+    try {
+      localStorage.removeItem(key);
+    } catch (e2) {}
+  }
+};
 
 /**
  * Canonical Domain Deduplication:
@@ -37,7 +85,7 @@ export const deduplicateCollection = (key, list) => {
 
   for (const item of list) {
     if (!item) continue;
-    let uniqueKey = '';
+    let uniqueKey;
 
     if (key === STORAGE_KEYS.INWARDS) {
       uniqueKey = item.id ? String(item.id).trim() : (String(item.inwardNo || '').trim().toLowerCase() || JSON.stringify(item));
@@ -123,29 +171,42 @@ export const getStoredItem = (key, defaultVal = []) => {
 };
 
 /**
- * Hydrate in-memory cache directly from Enterprise IndexedDB
+ * Hydrate in-memory cache directly from Enterprise IndexedDB in parallel
  * Immune to browser 5MB localStorage quota limits.
  */
 export const hydrateMemoryFromIDB = async () => {
+  if (hasHydratedIDB) return;
+  if (idbHydrationPromise) return idbHydrationPromise;
+
   const keys = Object.values(STORAGE_KEYS);
-  for (const key of keys) {
-    try {
-      const data = await getCollectionFromIDB(key);
-      if (data !== null && data !== undefined) {
-        const current = memoryCache.get(key);
-        // Hydrate if memoryCache is empty, or if IDB has valid object/array
-        const shouldHydrate =
-          !current ||
-          (!Array.isArray(data) && typeof data === 'object') ||
-          (Array.isArray(data) && (!Array.isArray(current) || data.length >= current.length));
-        if (shouldHydrate) {
-          memoryCache.set(key, data);
+  idbHydrationPromise = Promise.all(
+    keys.map(async (key) => {
+      try {
+        const data = await getCollectionFromIDB(key);
+        if (data !== null && data !== undefined) {
+          const current = memoryCache.get(key);
+          // Hydrate if memoryCache is empty, or if IDB has valid object/array
+          const shouldHydrate =
+            !current ||
+            (!Array.isArray(data) && typeof data === 'object') ||
+            (Array.isArray(data) && (!Array.isArray(current) || data.length >= current.length));
+          if (shouldHydrate) {
+            memoryCache.set(key, data);
+          }
         }
+      } catch (e) {
+        console.warn(`[IDB Hydration] Error loading "${key}":`, e);
       }
-    } catch (e) {
-      console.warn(`[IDB Hydration] Error loading "${key}":`, e);
-    }
-  }
+    })
+  )
+    .then(() => {
+      hasHydratedIDB = true;
+    })
+    .finally(() => {
+      idbHydrationPromise = null;
+    });
+
+  return idbHydrationPromise;
 };
 
 // Immediate background warm-up of memory cache on module load
@@ -159,17 +220,7 @@ export const setStoredItemLocalOnly = (key, val) => {
   lastLocalWriteTimes.set(key, Date.now());
   const cleanVal = Array.isArray(val) ? deduplicateCollection(key, val) : val;
   memoryCache.set(key, cleanVal);
-  try {
-    localStorage.setItem(key, JSON.stringify(cleanVal));
-  } catch (e) {
-    // Quota exceeded: keep light stub in localStorage without crashing
-    console.warn(`[LocalStorage Quota Exceeded] Storing only in memory & IndexedDB for "${key}".`);
-    try {
-      if (Array.isArray(cleanVal)) {
-        localStorage.setItem(key, JSON.stringify(cleanVal.slice(0, 20)));
-      }
-    } catch (e2) {}
-  }
+  writeLocalStorageSafe(key, cleanVal);
   // Dual-tier asynchronous persistence to IndexedDB (unlimited GB-scale storage, immune to 5MB localStorage limits)
   return backupCollectionToIDB(key, cleanVal).catch(() => {});
 };
@@ -182,16 +233,7 @@ export const setStoredItem = (key, val, immediate = false) => {
   lastLocalWriteTimes.set(key, Date.now());
   const cleanVal = Array.isArray(val) ? deduplicateCollection(key, val) : val;
   memoryCache.set(key, cleanVal);
-  try {
-    localStorage.setItem(key, JSON.stringify(cleanVal));
-  } catch (e) {
-    console.warn(`[LocalStorage Quota Exceeded] Storing only in memory & IndexedDB for "${key}".`);
-    try {
-      if (Array.isArray(cleanVal)) {
-        localStorage.setItem(key, JSON.stringify(cleanVal.slice(0, 20)));
-      }
-    } catch (e2) {}
-  }
+  writeLocalStorageSafe(key, cleanVal);
 
   // Dual-tier asynchronous persistence to IndexedDB (unlimited GB-scale storage, immune to 5MB localStorage limits)
   const idbPromise = backupCollectionToIDB(key, cleanVal).catch(() => {});
@@ -231,7 +273,37 @@ export const setStoredItemAsync = async (key, val, immediateSync = true) => {
   return setStoredItem(key, val, immediateSync);
 };
 
-const CHUNK_SIZE = 500;
+const CHUNK_SIZE = 150;
+
+/**
+ * Recursively strips `undefined` values so Firestore `setDoc` never rejects a batch/chunk.
+ */
+const sanitizeForFirestore = (val) => {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => (item === undefined ? null : sanitizeForFirestore(item)));
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v !== undefined) {
+      clean[k] = sanitizeForFirestore(v);
+    }
+  }
+  return clean;
+};
+
+const writeDocWithRetry = async (fn, retries = 1) => {
+  try {
+    return await fn();
+  } catch (err) {
+    if (retries > 0) {
+      await new Promise((r) => setTimeout(r, 400));
+      return writeDocWithRetry(fn, retries - 1);
+    }
+    throw err;
+  }
+};
 
 /**
  * Sync item to Cloud Firestore asynchronously
@@ -239,60 +311,104 @@ const CHUNK_SIZE = 500;
 export const syncToFirestore = async (key, val) => {
   if (!db) {
     console.warn('[Firestore] Database instance not ready. Stored locally.');
+    markPendingSync(key);
     return;
   }
 
   try {
+    const cleanPayload = sanitizeForFirestore(val);
     const writeId = `w_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     lastLocalWriteIds.set(key, writeId);
+    lastSyncedWriteIds.set(key, writeId);
 
-    const isLargeArray = Array.isArray(val) && val.length > CHUNK_SIZE;
+    const isLargeArray = Array.isArray(cleanPayload) && cleanPayload.length > CHUNK_SIZE;
 
     if (isLargeArray) {
-      // 1. Chunked storage for large arrays (500 items/chunk, well within 1 MiB limit)
-      const chunkCount = Math.ceil(val.length / CHUNK_SIZE);
-      const chunkPromises = [];
-      for (let i = 0; i < chunkCount; i++) {
-        const chunkData = val.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-        const chunkDocRef = doc(db, 'app_data', `${key}_chunk_${i}`);
-        chunkPromises.push(
-          setDoc(chunkDocRef, {
-            chunkIndex: i,
-            data: chunkData,
-            updatedAt: new Date().toISOString(),
-          })
-        );
+      // 1. Chunked storage for large arrays (150 items/chunk, well under Firestore 1 MiB limit)
+      const chunkCount = Math.ceil(cleanPayload.length / CHUNK_SIZE);
+      const BATCH_CONCURRENCY = 4;
+      for (let start = 0; start < chunkCount; start += BATCH_CONCURRENCY) {
+        const batchPromises = [];
+        const end = Math.min(start + BATCH_CONCURRENCY, chunkCount);
+        for (let i = start; i < end; i++) {
+          const chunkData = cleanPayload.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          const chunkDocRef = doc(db, 'app_data', `${key}_chunk_${i}`);
+          batchPromises.push(
+            writeDocWithRetry(() =>
+              setDoc(chunkDocRef, {
+                chunkIndex: i,
+                data: chunkData,
+                updatedAt: new Date().toISOString(),
+              })
+            )
+          );
+        }
+        await Promise.all(batchPromises);
       }
-      await Promise.all(chunkPromises);
 
       // Primary doc holds metadata pointing to chunks + client writeId
       const docRef = doc(db, 'app_data', key);
-      await setDoc(docRef, {
-        chunked: true,
-        chunkCount,
-        totalCount: val.length,
-        updatedAt: new Date().toISOString(),
-        writeId,
-      });
+      await writeDocWithRetry(() =>
+        setDoc(docRef, {
+          chunked: true,
+          chunkCount,
+          totalCount: cleanPayload.length,
+          updatedAt: new Date().toISOString(),
+          writeId,
+        })
+      );
     } else {
       // Small arrays or objects fit comfortably in primary doc
       const docRef = doc(db, 'app_data', key);
-      await setDoc(
-        docRef,
-        {
-          chunked: false,
-          data: val,
-          updatedAt: new Date().toISOString(),
-          writeId,
-        },
-        { merge: true }
+      await writeDocWithRetry(() =>
+        setDoc(
+          docRef,
+          {
+            chunked: false,
+            data: cleanPayload,
+            updatedAt: new Date().toISOString(),
+            writeId,
+          },
+          { merge: true }
+        )
       );
     }
+
+    clearPendingSync(key);
   } catch (err) {
+    markPendingSync(key);
     console.warn(`[Firestore Sync Error] Collection "${key}":`, err?.message || err);
     throw err;
   }
 };
+
+export const flushPendingSyncs = async () => {
+  if (!db || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0;
+  const keys = getPendingSyncKeys();
+  if (keys.length === 0) return 0;
+
+  let flushed = 0;
+  for (const key of keys) {
+    try {
+      const data = getStoredItem(key, null);
+      if (data !== null && data !== undefined) {
+        await syncToFirestore(key, data);
+        flushed++;
+      } else {
+        clearPendingSync(key);
+      }
+    } catch (e) {
+      // Keep in pending queue for next retry
+    }
+  }
+  return flushed;
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    flushPendingSyncs().catch(() => {});
+  });
+}
 
 /**
  * Fetch a single key directly from Cloud Firestore
@@ -307,6 +423,9 @@ export const fetchFromFirestore = async (key) => {
 
     if (snap.exists()) {
       const snapData = snap.data();
+      if (snapData?.writeId) {
+        lastSyncedWriteIds.set(key, snapData.writeId);
+      }
       if (snapData?.chunked && snapData?.chunkCount) {
         // Fetch all chunks in parallel and reassemble array
         const chunkPromises = [];
@@ -430,6 +549,9 @@ export const safeInitializeData = async () => {
   try {
     // 1. Instant local hydration from enterprise IndexedDB
     await hydrateMemoryFromIDB();
+
+    // 1b. Flush any local writes that previously failed to reach Cloud Firestore
+    await flushPendingSyncs().catch(() => {});
 
     // 2. Lightning-fast parallel pull from Cloud Firestore
     const pulledCount = await pullAllFromFirestore();
@@ -594,9 +716,13 @@ export const subscribeToFirestore = (onKeyChange) => {
           if (snap.metadata.hasPendingWrites) return;
 
           const snapData = snap.data();
-          // Echo Cancellation: If this snapshot matches our own writeId, ignore it!
-          // We already have this data locally; re-fetching chunks would cause an unneeded 12-chunk download and freeze.
-          if (snapData?.writeId && lastLocalWriteIds.get(key) === snapData.writeId) {
+          // Echo Cancellation: Ignore snapshots matching our own writeId or the writeId just fetched during init!
+          // Prevents redundant multi-chunk downloads and UI freezes.
+          if (
+            snapData?.writeId &&
+            (lastLocalWriteIds.get(key) === snapData.writeId ||
+              lastSyncedWriteIds.get(key) === snapData.writeId)
+          ) {
             return;
           }
 
@@ -680,6 +806,9 @@ export const subscribeToFirestore = (onKeyChange) => {
 
             isApplyingRemoteUpdate = true;
             try {
+              if (snapData?.writeId) {
+                lastSyncedWriteIds.set(key, snapData.writeId);
+              }
               setStoredItemLocalOnly(key, remoteData);
               if (typeof onKeyChange === 'function') {
                 onKeyChange(key, remoteData);

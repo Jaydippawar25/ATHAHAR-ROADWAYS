@@ -1,4 +1,4 @@
-import { getStoredItem, setStoredItem, STORAGE_KEYS, seedInitialData } from './mockStorage';
+import { getStoredItem, setStoredItem, setStoredItemLocalOnly, STORAGE_KEYS, seedInitialData } from './mockStorage';
 import { STATUS } from '../utils/constants';
 import { compareDescendingDocNo } from '../utils/numberUtils';
 
@@ -248,14 +248,14 @@ export const getAllOutwards = () => {
     };
 
     if (
-      item.transporterName !== updated.transporterName ||
-      item.from !== updated.from ||
-      item.fromStation !== updated.fromStation ||
-      item.vehicleNo !== updated.vehicleNo ||
-      item.driverName !== updated.driverName ||
-      item.deliveryPersonName !== updated.deliveryPersonName ||
-      item.ownerName !== '' ||
-      item.memoNo !== ''
+      (item.transporterName ?? '') !== updated.transporterName ||
+      (item.from ?? '') !== updated.from ||
+      (item.fromStation ?? '') !== updated.fromStation ||
+      (item.vehicleNo ?? '') !== updated.vehicleNo ||
+      (item.driverName ?? '') !== updated.driverName ||
+      (item.deliveryPersonName ?? '') !== updated.deliveryPersonName ||
+      (item.ownerName ?? '') !== '' ||
+      (item.memoNo ?? '') !== ''
     ) {
       hasDuplicates = true;
       seenMap.set(key, updated);
@@ -268,7 +268,7 @@ export const getAllOutwards = () => {
     compareDescendingDocNo(a.outwardNo, b.outwardNo, a.date, b.date, a.id, b.id)
   );
   if (hasDuplicates) {
-    setStoredItem(STORAGE_KEYS.OUTWARDS, finalizedList);
+    setStoredItemLocalOnly(STORAGE_KEYS.OUTWARDS, finalizedList);
   }
   cachedOutwards = finalizedList;
   lastRawOutwardsRef = rawList;
@@ -376,11 +376,18 @@ export const getAllOutwardItems = () => {
     if (!uniqueKey) continue;
 
     const parentOut = (item.outwardId && outwardMapById.get(String(item.outwardId))) || outwardMapByNo.get(outKey);
+    const isCross = Boolean(
+      item.isCrossOutward ||
+        parentOut?.isCrossOutward ||
+        String(item.outwardNo || parentOut?.outwardNo || '').toUpperCase().startsWith('STOCK-OUT')
+    );
     const resolvedVehicleNo = parentOut?.vehicleNo || item.outwardVehicleNo || item.vehicleNo || '';
     const resolvedDriverName = parentOut?.driverName || item.outwardDriverName || item.driverName || '';
     const resolvedTransporter = parentOut?.transporterName || item.outwardTransporterName || item.transporterName || '';
     const resolvedDelPerson = parentOut?.deliveryPersonName || item.deliveryPersonName || '-';
     const resolvedFrom = parentOut?.from || parentOut?.fromStation || item.outwardFromStation || item.from || 'SANGLI';
+    const resolvedOwner = isCross ? (item.ownerName || parentOut?.ownerName || '') : '';
+    const resolvedMemo = isCross ? (item.memoNo || parentOut?.memoNo || '') : '';
 
     const normalizedItem = {
       ...item,
@@ -393,19 +400,20 @@ export const getAllOutwardItems = () => {
       deliveryPersonName: resolvedDelPerson,
       from: resolvedFrom,
       fromStation: resolvedFrom,
-      ownerName: '',
-      memoNo: '',
+      ownerName: resolvedOwner,
+      memoNo: resolvedMemo,
+      isCrossOutward: isCross,
     };
 
     if (!seenMap.has(uniqueKey)) {
       if (
-        item.transporterName !== normalizedItem.transporterName ||
-        item.vehicleNo !== normalizedItem.vehicleNo ||
-        item.driverName !== normalizedItem.driverName ||
-        item.deliveryPersonName !== normalizedItem.deliveryPersonName ||
-        item.from !== normalizedItem.from ||
-        item.ownerName !== '' ||
-        item.memoNo !== ''
+        (item.transporterName ?? '') !== normalizedItem.transporterName ||
+        (item.vehicleNo ?? '') !== normalizedItem.vehicleNo ||
+        (item.driverName ?? '') !== normalizedItem.driverName ||
+        (item.deliveryPersonName ?? '') !== normalizedItem.deliveryPersonName ||
+        (item.from ?? '') !== normalizedItem.from ||
+        (item.ownerName ?? '') !== resolvedOwner ||
+        (item.memoNo ?? '') !== resolvedMemo
       ) {
         hasDuplicates = true;
       }
@@ -423,6 +431,11 @@ export const getAllOutwardItems = () => {
         (Number(item.paidAmount) || 0);
 
       const richerItem = currTotal >= existingTotal ? { ...existing, ...normalizedItem } : { ...normalizedItem, ...existing };
+      const isCrossRich = Boolean(
+        isCross ||
+          richerItem.isCrossOutward ||
+          String(richerItem.outwardNo || '').toUpperCase().startsWith('STOCK-OUT')
+      );
       seenMap.set(uniqueKey, {
         ...richerItem,
         inwardItemId: item.inwardItemId || existing.inwardItemId || null,
@@ -434,9 +447,10 @@ export const getAllOutwardItems = () => {
         outwardDriverName: resolvedDriverName || existing.outwardDriverName || '',
         deliveryPersonName: resolvedDelPerson !== '-' ? resolvedDelPerson : (existing.deliveryPersonName || '-'),
         from: resolvedFrom || existing.from || 'SANGLI',
-        ownerName: '',
-        memoNo: '',
-        status: STATUS.DELIVERED,
+        ownerName: isCrossRich ? (resolvedOwner || existing.ownerName || '') : '',
+        memoNo: isCrossRich ? (resolvedMemo || existing.memoNo || '') : '',
+        isCrossOutward: isCrossRich,
+        status: isCrossRich ? (STATUS.DISPATCHED || 'DISPATCHED') : STATUS.DELIVERED,
       });
     }
   }
@@ -497,7 +511,7 @@ export const getAllOutwardItems = () => {
 
   const deduplicated = Array.from(seenMap.values());
   if (hasDuplicates) {
-    setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, deduplicated);
+    setStoredItemLocalOnly(STORAGE_KEYS.OUTWARD_ITEMS, deduplicated);
   }
   cachedOutwardItems = deduplicated;
   lastRawOutwardItemsRef = rawList;
@@ -1192,11 +1206,6 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
       pkg: Number(item.pkg) || 0,
       invoiceNo: item.invoiceNo ?? matchedOld?.invoiceNo ?? '',
       ctTo: item.ctTo ?? matchedOld?.ctTo ?? outwardTo ?? '',
-      deliveryPersonName:
-        outwardDelPerson ||
-        item.deliveryPersonName ||
-        matchedOld?.deliveryPersonName ||
-        '-',
       consignorName: item.consignorName ?? matchedOld?.consignorName ?? '',
       consigneeName: item.consigneeName ?? matchedOld?.consigneeName ?? '',
       toPayAmount: Number(item.toPayAmount) || 0,

@@ -19,6 +19,7 @@ import { DataTable } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { exportToExcel, exportToPDF, printRecordDetails } from '../../services/exportService';
+import { getDraftVault } from '../../services/draftVaultService';
 import { formatDate } from '../../utils/dateUtils';
 import { formatCurrency, compareDescendingDocNo, parseNumericCode } from '../../utils/numberUtils';
 
@@ -39,6 +40,7 @@ export const AllEntries = () => {
     handleDeleteOutwardItem,
     handleUpdateOutwardHeader,
     handleUpdateOutwardItem,
+    handleUpdateFullOutward,
   } = useApp();
 
   // Active view tab: 'all_lrs' | 'inward_headers' | 'outward_headers' | 'stock_out_headers'
@@ -61,6 +63,19 @@ export const AllEntries = () => {
   const [deleteRecord, setDeleteRecord] = useState(null);
   const [deleteCategory, setDeleteCategory] = useState(null);
 
+  const normalizeDocKey = (val) => String(val ?? '').trim().toLowerCase();
+
+  const findHeaderItems = (header, list, idField, noField) => {
+    const targetId = header?.id ? String(header.id).trim() : '';
+    const targetNo = normalizeDocKey(header?.[noField]);
+    return (list || []).filter((item) => {
+      if (!item) return false;
+      if (targetId && item[idField] && String(item[idField]).trim() === targetId) return true;
+      if (targetNo && normalizeDocKey(item[noField]) === targetNo) return true;
+      return false;
+    });
+  };
+
   const handleStartView = (row, category) => {
     setViewCategory(category);
     setViewingRecord(row);
@@ -68,7 +83,7 @@ export const AllEntries = () => {
 
   const handleExportRowExcel = (row, category) => {
     if (category === 'inward_header') {
-      const items = inwardItems.filter((item) => item.inwardId === row.id || item.inwardNo === row.inwardNo);
+      const items = findHeaderItems(row, inwardItems, 'inwardId', 'inwardNo');
       if (items.length > 0) {
         const cols = combinedLRColumns.filter((c) => c.key !== 'actions');
         exportToExcel(items, `Inward_${row.inwardNo}_LRs`, cols);
@@ -77,7 +92,7 @@ export const AllEntries = () => {
         exportToExcel([row], `Inward_${row.inwardNo}`, cols);
       }
     } else if (category === 'outward_header' || category === 'stock_out_header') {
-      const items = outwardItems.filter((item) => item.outwardId === row.id || item.outwardNo === row.outwardNo);
+      const items = findHeaderItems(row, outwardItems, 'outwardId', 'outwardNo');
       const isStockOut = category === 'stock_out_header' || row.isCrossOutward;
       const prefix = isStockOut ? 'StockOut' : 'Outward';
       if (items.length > 0) {
@@ -100,10 +115,13 @@ export const AllEntries = () => {
         const isStockOut = category === 'stock_out_header' || Boolean(row.isCrossOutward);
         const isOutward = category === 'outward_header' && !row.isCrossOutward;
         const items = isInward
-          ? inwardItems.filter((item) => item.inwardId === row.id || item.inwardNo === row.inwardNo)
-          : outwardItems.filter((item) => item.outwardId === row.id || item.outwardNo === row.outwardNo);
+          ? findHeaderItems(row, inwardItems, 'inwardId', 'inwardNo')
+          : findHeaderItems(row, outwardItems, 'outwardId', 'outwardNo');
         const totalFreight =
-          (Number(row.totalToPay) || 0) + (Number(row.totalTbb) || 0) + (Number(row.totalPaid) || 0);
+          (Number(row.totalToPay) || 0) +
+          (Number(row.totalTbb) || 0) +
+          (Number(row.totalPaid) || 0) +
+          (Number(row.totalCrossingFreight) || 0);
 
         printRecordDetails({
           title: isInward
@@ -119,6 +137,7 @@ export const AllEntries = () => {
             { label: isInward ? 'Arrival Date' : 'Dispatch Date', value: formatDate(row.date) },
             { label: 'Transporter Name', value: row.transporterName || row.outwardTransporterName || '-' },
             { label: isInward ? 'From Station' : 'Origin Station', value: row.from || row.fromStation || row.outwardFromStation || '-' },
+            ...(isStockOut && row.toStation ? [{ label: 'Destination Station', value: row.toStation }] : []),
             {
               label: isInward ? 'Inward Vehicle No.' : isStockOut ? 'Stock-Out Vehicle No.' : 'Vehicle No.',
               value: row.vehicleNo || row.outwardVehicleNo || '-',
@@ -127,7 +146,7 @@ export const AllEntries = () => {
               label: 'Driver Name',
               value: row.driverName || row.outwardDriverName || '-',
             },
-            ...(isInward && row.ownerName ? [{ label: 'Vehicle Owner Name', value: row.ownerName }] : []),
+            ...((isInward || isStockOut) && row.ownerName ? [{ label: 'Vehicle Owner Name', value: row.ownerName }] : []),
             ...(isOutward && row.deliveryPersonName ? [{ label: 'Delivery Person', value: row.deliveryPersonName }] : []),
             ...(!isOutward && row.memoNo ? [{ label: 'Memo No.', value: row.memoNo }] : []),
             { label: 'Total PKG', value: `${row.totalQty || 0} Pkgs` },
@@ -178,9 +197,7 @@ export const AllEntries = () => {
 
   const handleStartEdit = (row, category) => {
     if (category === 'inward_header') {
-      const items = inwardItems.filter(
-        (item) => item.inwardId === row.id || item.inwardNo === row.inwardNo
-      );
+      const items = findHeaderItems(row, inwardItems, 'inwardId', 'inwardNo');
       navigate('/inward', {
         state: {
           editInward: { ...row, items },
@@ -189,12 +206,12 @@ export const AllEntries = () => {
       });
     } else if (category === 'inward_item') {
       const parentInward = inwards.find(
-        (inw) => inw.id === row.inwardId || inw.inwardNo === row.inwardNo
+        (inw) =>
+          (row.inwardId && inw.id === row.inwardId) ||
+          (row.inwardNo && normalizeDocKey(inw.inwardNo) === normalizeDocKey(row.inwardNo))
       );
       const items = parentInward
-        ? inwardItems.filter(
-            (item) => item.inwardId === parentInward.id || item.inwardNo === parentInward.inwardNo
-          )
+        ? findHeaderItems(parentInward, inwardItems, 'inwardId', 'inwardNo')
         : [row];
       navigate('/inward', {
         state: {
@@ -210,13 +227,11 @@ export const AllEntries = () => {
         },
       });
     } else if (category === 'outward_header' || category === 'stock_out_header') {
-      const items = outwardItems.filter(
-        (item) => item.outwardId === row.id || item.outwardNo === row.outwardNo
-      );
+      const items = findHeaderItems(row, outwardItems, 'outwardId', 'outwardNo');
       const isStockOut =
         category === 'stock_out_header' ||
         row.isCrossOutward ||
-        String(row.outwardNo || '').startsWith('STOCK-OUT');
+        String(row.outwardNo || '').toUpperCase().startsWith('STOCK-OUT');
       navigate(isStockOut ? '/cross-outward' : '/outward', {
         state: {
           editOutward: { ...row, items },
@@ -225,18 +240,18 @@ export const AllEntries = () => {
       });
     } else if (category === 'outward_item' || category === 'stock_out_item') {
       const parentOutward = outwards.find(
-        (out) => out.id === row.outwardId || out.outwardNo === row.outwardNo
+        (out) =>
+          (row.outwardId && out.id === row.outwardId) ||
+          (row.outwardNo && normalizeDocKey(out.outwardNo) === normalizeDocKey(row.outwardNo))
       );
       const items = parentOutward
-        ? outwardItems.filter(
-            (item) => item.outwardId === parentOutward.id || item.outwardNo === parentOutward.outwardNo
-          )
+        ? findHeaderItems(parentOutward, outwardItems, 'outwardId', 'outwardNo')
         : [row];
       const isCross = Boolean(
         category === 'stock_out_item' ||
           parentOutward?.isCrossOutward ||
           row.isCrossOutward ||
-          String(parentOutward?.outwardNo || row.outwardNo || '').startsWith('STOCK-OUT')
+          String(parentOutward?.outwardNo || row.outwardNo || '').toUpperCase().startsWith('STOCK-OUT')
       );
       navigate(isCross ? '/cross-outward' : '/outward', {
         state: {
@@ -293,8 +308,8 @@ export const AllEntries = () => {
     const map = new Map();
     for (const item of inwardItems || []) {
       if (!item) continue;
-      const k1 = item.inwardId ? String(item.inwardId) : null;
-      const k2 = item.inwardNo ? String(item.inwardNo) : null;
+      const k1 = item.inwardId ? String(item.inwardId).trim() : null;
+      const k2 = item.inwardNo ? normalizeDocKey(item.inwardNo) : null;
       if (k1) {
         if (!map.has(k1)) map.set(k1, []);
         map.get(k1).push(item);
@@ -310,8 +325,8 @@ export const AllEntries = () => {
   // Enrich inwards with consignor and consignee names and live totals derived from items
   const enrichedInwards = React.useMemo(() => {
     return (inwards || []).map((inw) => {
-      const items = (inw.id && itemsByInward.get(String(inw.id))) ||
-                    (inw.inwardNo && itemsByInward.get(String(inw.inwardNo))) || [];
+      const items = (inw.id && itemsByInward.get(String(inw.id).trim())) ||
+                    (inw.inwardNo && itemsByInward.get(normalizeDocKey(inw.inwardNo))) || [];
       const consignors = Array.from(new Set(items.map((i) => i.consignorName).filter(Boolean))).join(', ');
       const consignees = Array.from(new Set(items.map((i) => i.consigneeName).filter(Boolean))).join(', ');
       return {
@@ -331,8 +346,8 @@ export const AllEntries = () => {
     const map = new Map();
     for (const item of outwardItems || []) {
       if (!item) continue;
-      const k1 = item.outwardId ? String(item.outwardId) : null;
-      const k2 = item.outwardNo ? String(item.outwardNo) : null;
+      const k1 = item.outwardId ? String(item.outwardId).trim() : null;
+      const k2 = item.outwardNo ? normalizeDocKey(item.outwardNo) : null;
       if (k1) {
         if (!map.has(k1)) map.set(k1, []);
         map.get(k1).push(item);
@@ -348,8 +363,8 @@ export const AllEntries = () => {
   // Enrich outwards with consignor and consignee names and live totals derived from items
   const { enrichedOutwards, enrichedStockOuts } = React.useMemo(() => {
     const allEnriched = (outwards || []).map((out) => {
-      const items = (out.id && itemsByOutward.get(String(out.id))) ||
-                    (out.outwardNo && itemsByOutward.get(String(out.outwardNo))) || [];
+      const items = (out.id && itemsByOutward.get(String(out.id).trim())) ||
+                    (out.outwardNo && itemsByOutward.get(normalizeDocKey(out.outwardNo))) || [];
       const consignors = Array.from(new Set(items.map((i) => i.consignorName).filter(Boolean))).join(', ');
       const consignees = Array.from(new Set(items.map((i) => i.consigneeName).filter(Boolean))).join(', ');
       const resolvedTransporter =
@@ -1286,7 +1301,7 @@ export const AllEntries = () => {
                       {viewingRecord.driverName || viewingRecord.outwardDriverName || '-'}
                     </span>
                   </div>
-                  {viewCategory === 'inward_header' ? (
+                  {viewCategory === 'inward_header' || viewCategory === 'stock_out_header' ? (
                     <div>
                       <span className="text-slate-400 font-bold uppercase block text-[10px]">Vehicle Owner Name</span>
                       <span className="font-bold text-slate-800">{viewingRecord.ownerName || '-'}</span>
@@ -1297,7 +1312,7 @@ export const AllEntries = () => {
                       <span className="font-bold text-emerald-800">{viewingRecord.deliveryPersonName || '-'}</span>
                     </div>
                   )}
-                  {viewCategory === 'inward_header' && (
+                  {(viewCategory === 'inward_header' || (viewCategory === 'stock_out_header' && viewingRecord.memoNo)) && (
                     <div>
                       <span className="text-slate-400 font-bold uppercase block text-[10px]">Memo No.</span>
                       <span className="font-bold text-slate-800">{viewingRecord.memoNo || '-'}</span>
@@ -1324,15 +1339,72 @@ export const AllEntries = () => {
                 {(() => {
                   const modalChildItems =
                     viewCategory === 'inward_header'
-                      ? inwardItems.filter(
-                          (item) =>
-                            item.inwardId === viewingRecord.id || item.inwardNo === viewingRecord.inwardNo
-                        )
-                      : outwardItems.filter(
-                          (item) =>
-                            item.outwardId === viewingRecord.id || item.outwardNo === viewingRecord.outwardNo
-                        );
+                      ? findHeaderItems(viewingRecord, inwardItems, 'inwardId', 'inwardNo')
+                      : findHeaderItems(viewingRecord, outwardItems, 'outwardId', 'outwardNo');
                   const hasModalCrossing = modalChildItems.some((i) => Number(i.crossingFreight) > 0);
+
+                  // Check if local Manifest Vault has a backup of missing Stock-Out LRs
+                  const matchingVaultBackup =
+                    modalChildItems.length === 0 && viewCategory === 'stock_out_header'
+                      ? (() => {
+                          const vault = getDraftVault('cross_outward');
+                          const targetNo = normalizeDocKey(viewingRecord.outwardNo);
+                          const targetPkg = Number(viewingRecord.totalQty) || 0;
+                          const targetVeh = normalizeDocKey(viewingRecord.vehicleNo);
+                          return (
+                            vault.find(
+                              (v) =>
+                                v?.stagedItems?.length > 0 &&
+                                normalizeDocKey(v.manifestNo) === targetNo
+                            ) ||
+                            vault.find((v) => {
+                              if (!v?.stagedItems?.length) return false;
+                              const vPkg = v.stagedItems.reduce(
+                                (s, it) => s + (Number(it.pkg) || 0),
+                                0
+                              );
+                              return (
+                                targetPkg > 0 &&
+                                vPkg === targetPkg &&
+                                (!targetVeh || normalizeDocKey(v.headerData?.vehicleNo) === targetVeh)
+                              );
+                            }) ||
+                            null
+                          );
+                        })()
+                      : null;
+
+                  const handleRestoreFromVaultBackup = async () => {
+                    if (!matchingVaultBackup?.stagedItems?.length) return;
+                    await handleUpdateFullOutward(
+                      viewingRecord.id,
+                      { ...viewingRecord, isCrossOutward: true },
+                      matchingVaultBackup.stagedItems,
+                      'Operator'
+                    );
+                  };
+
+                  const renderEmptyItemsNotice = () => (
+                    <div className="space-y-2.5 text-center">
+                      <p className="text-slate-400 font-medium text-xs">
+                        No LR items found in storage for this receipt. Click the Edit (pencil) button on this row to add or update LR items.
+                      </p>
+                      {matchingVaultBackup && (
+                        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl inline-flex flex-col sm:flex-row items-center gap-2.5">
+                          <span className="text-xs font-bold text-emerald-900">
+                            Local Manifest Vault backup found ({matchingVaultBackup.stagedItems.length} LRs)!
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleRestoreFromVaultBackup}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg cursor-pointer"
+                          >
+                            Restore {matchingVaultBackup.stagedItems.length} LRs Now
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
 
                   return (
                     <div className="space-y-2">
@@ -1348,8 +1420,8 @@ export const AllEntries = () => {
                       {/* Mobile Cards (sm:hidden) */}
                       <div className="sm:hidden space-y-2 max-h-64 overflow-y-auto pr-0.5">
                         {modalChildItems.length === 0 ? (
-                          <div className="py-6 px-4 text-center text-slate-400 font-medium text-xs bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                            No LR items found. Click the Edit (pencil) button on this row to add or update LR items.
+                          <div className="py-6 px-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                            {renderEmptyItemsNotice()}
                           </div>
                         ) : (
                           modalChildItems.map((lr, idx) => (
@@ -1409,8 +1481,8 @@ export const AllEntries = () => {
                           <tbody className="divide-y divide-slate-100">
                             {modalChildItems.length === 0 ? (
                               <tr>
-                                <td colSpan={hasModalCrossing ? 10 : 9} className="py-8 px-4 text-center text-slate-400 font-medium text-xs">
-                                  No LR items found. Click the Edit (pencil) button on this row in the table to add or update LR items.
+                                <td colSpan={hasModalCrossing ? 10 : 9} className="py-8 px-4">
+                                  {renderEmptyItemsNotice()}
                                 </td>
                               </tr>
                             ) : (

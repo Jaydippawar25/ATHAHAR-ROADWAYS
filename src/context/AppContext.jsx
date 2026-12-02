@@ -54,7 +54,6 @@ import {
   clearAllDatabaseData,
   STORAGE_KEYS,
 } from '../services/mockStorage';
-import { STATUS } from '../utils/constants';
 
 const AppContext = createContext(null);
 
@@ -130,19 +129,31 @@ export const AppProvider = ({ children }) => {
     }));
   };
 
-  // Smart In-Memory Pre-Calculated Caches (Instant O(1) retrieval across page navigation)
+  // Smart In-Memory Pre-Calculated Caches (Instant single-pass O(N) retrieval across page navigation)
   const cachedDashboardStats = useMemo(() => {
     const totalInwardCount = inwardItems.length;
-    const totalInwardPackages = inwardItems.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0);
+    let totalInwardPackages = 0;
+    for (const curr of inwardItems) {
+      totalInwardPackages += Number(curr.pkg) || 0;
+    }
+
     const totalPendingCount = pendingStock.length;
-    const totalPendingPackages = pendingStock.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0);
+    let totalPendingPackages = 0;
+    let totalToPayPending = 0;
+    let pendingStockToPayCount = 0;
+    for (const curr of pendingStock) {
+      totalPendingPackages += Number(curr.pkg) || 0;
+      const toPay = Number(curr.toPayAmount) || 0;
+      totalToPayPending += toPay;
+      if (toPay > 0) pendingStockToPayCount++;
+    }
+
     const totalDispatchedCount = outwardItems.length;
-    const totalDispatchedPackages = outwardItems.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0);
-    const totalToPayPending = pendingStock.reduce(
-      (acc, curr) => acc + (Number(curr.toPayAmount) || 0),
-      0
-    );
-    const pendingStockToPayCount = pendingStock.filter((i) => Number(i.toPayAmount) > 0).length;
+    let totalDispatchedPackages = 0;
+    for (const curr of outwardItems) {
+      totalDispatchedPackages += Number(curr.pkg) || 0;
+    }
+
     const dispatchRate =
       totalInwardCount > 0
         ? ((totalDispatchedCount / totalInwardCount) * 100).toFixed(1)
@@ -162,12 +173,22 @@ export const AppProvider = ({ children }) => {
   }, [inwardItems, pendingStock, outwardItems]);
 
   const cachedPendingSummary = useMemo(() => {
+    let totalPackages = 0;
+    let totalToPay = 0;
+    let totalTbb = 0;
+    let totalPaid = 0;
+    for (const curr of pendingStock) {
+      totalPackages += Number(curr.pkg) || 0;
+      totalToPay += Number(curr.toPayAmount) || 0;
+      totalTbb += Number(curr.tbbAmount) || 0;
+      totalPaid += Number(curr.paidAmount) || 0;
+    }
     return {
       totalCount: pendingStock.length,
-      totalPackages: pendingStock.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0),
-      totalToPay: pendingStock.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0),
-      totalTbb: pendingStock.reduce((acc, curr) => acc + (Number(curr.tbbAmount) || 0), 0),
-      totalPaid: pendingStock.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
+      totalPackages,
+      totalToPay,
+      totalTbb,
+      totalPaid,
     };
   }, [pendingStock]);
 
@@ -237,25 +258,16 @@ export const AppProvider = ({ children }) => {
           if (!isMounted) return;
           switch (updatedKey) {
             case STORAGE_KEYS.MASTERS:
-              setMasters(newData);
+              setMasters(getMasters());
               setDataVersions((v) => ({ ...v, masters: v.masters + 1 }));
               break;
             case STORAGE_KEYS.INWARDS:
-              setInwards(newData);
-              setDataVersions((v) => ({ ...v, inwards: v.inwards + 1 }));
-              break;
             case STORAGE_KEYS.INWARD_ITEMS:
-              setInwardItems(newData);
-              setPendingStock((newData || []).filter((item) => item.status === STATUS.PENDING));
-              setDataVersions((v) => ({ ...v, inwards: v.inwards + 1 }));
+              invalidateInwardData();
               break;
             case STORAGE_KEYS.OUTWARDS:
-              setOutwards(newData);
-              setDataVersions((v) => ({ ...v, outwards: v.outwards + 1 }));
-              break;
             case STORAGE_KEYS.OUTWARD_ITEMS:
-              setOutwardItems(newData);
-              setDataVersions((v) => ({ ...v, outwards: v.outwards + 1 }));
+              invalidateOutwardData();
               break;
             case STORAGE_KEYS.ACCOUNTING_VOUCHERS:
               setVouchers(newData);

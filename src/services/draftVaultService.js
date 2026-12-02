@@ -122,19 +122,15 @@ export const pushToVault = (type, snapshot) => {
   try {
     const vault = getDraftVault(type);
     const manifestNo = snapshot.manifestNo || 'Draft';
-    const vehicleNo = snapshot.headerData?.vehicleNo || '';
 
-    // If an existing entry matches manifestNo & vehicleNo and is from today, update it
+    // If an existing entry matches the same manifestNo, update it in place
+    // (Do not match by vehicleNo alone, otherwise a later trip with the same truck overwrites earlier manifests)
     const existingIndex = vault.findIndex((entry) => {
       const sameManifest =
         entry.manifestNo &&
         manifestNo &&
         String(entry.manifestNo).trim().toLowerCase() === String(manifestNo).trim().toLowerCase();
-      const sameVehicle =
-        entry.headerData?.vehicleNo &&
-        vehicleNo &&
-        String(entry.headerData.vehicleNo).trim().toLowerCase() === String(vehicleNo).trim().toLowerCase();
-      return sameManifest || sameVehicle;
+      return Boolean(sameManifest);
     });
 
     const newVaultEntry = {

@@ -179,6 +179,7 @@ export const CrossOutwardCreate = () => {
 
   // Keep outwardNo in sync with next available serial number when creating new cross outward
   useEffect(() => {
+    if (hasSavedRef.current || isSaving) return;
     if (!editingOutwardId && !editOutwardData) {
       const nextNo = getNextCrossOutwardNo(outwards);
       setHeaderData((prev) => {
@@ -188,7 +189,7 @@ export const CrossOutwardCreate = () => {
         return prev;
       });
     }
-  }, [outwards, editingOutwardId, editOutwardData]);
+  }, [outwards, editingOutwardId, editOutwardData, isSaving]);
 
   // List of added LR rows
   const [lrItems, setLrItems] = useState([]);
@@ -197,6 +198,8 @@ export const CrossOutwardCreate = () => {
   // Manifest Draft & Crash-Protection Vault
   const [isVaultOpen, setIsVaultOpen] = useState(false);
   const [restoredBanner, setRestoredBanner] = useState(null);
+  const hasSavedRef = useRef(false);
+  const skipNextDraftSaveRef = useRef(false);
 
   // Auto-restore draft from Vault on mount if not in edit mode
   useEffect(() => {
@@ -204,6 +207,7 @@ export const CrossOutwardCreate = () => {
     try {
       const draft = getActiveDraft('cross_outward');
       if (draft && draft.stagedItems && draft.stagedItems.length > 0) {
+        skipNextDraftSaveRef.current = true;
         if (draft.headerData) {
           setHeaderData((prev) => ({
             ...prev,
@@ -212,6 +216,12 @@ export const CrossOutwardCreate = () => {
           }));
         }
         setLrItems(draft.stagedItems);
+        setItemForm((prev) => ({
+          ...prev,
+          srNo: draft.stagedItems.length + 1,
+          ctTo: prev.ctTo || draft.headerData?.toStation || '',
+          fromStation: prev.fromStation || draft.headerData?.fromStation || '',
+        }));
         setRestoredBanner({
           count: draft.stagedItems.length,
           savedAt: draft.savedAt,
@@ -225,9 +235,13 @@ export const CrossOutwardCreate = () => {
 
   // Real-time continuous auto-save to Draft Vault whenever lrItems or headerData changes
   useEffect(() => {
-    if (editingOutwardId || editOutwardData) return;
+    if (editingOutwardId || editOutwardData || hasSavedRef.current || isSaving) return;
+    if (skipNextDraftSaveRef.current) {
+      skipNextDraftSaveRef.current = false;
+      return;
+    }
     saveActiveDraft('cross_outward', headerData, lrItems);
-  }, [lrItems, headerData, editingOutwardId, editOutwardData]);
+  }, [lrItems, headerData, editingOutwardId, editOutwardData, isSaving]);
 
   // Prevent accidental page close or refresh when unsaved LRs exist
   useEffect(() => {
@@ -518,7 +532,7 @@ export const CrossOutwardCreate = () => {
     (Number(itemForm.crossingFreight) || 0);
 
   // Save Stock-Out Transaction
-  const handleSaveCrossOutward = async () => {
+  const handleSaveCrossOutward = async (shouldPrint = false) => {
     if (isSaving) return;
     setError('');
     setSuccess('');
@@ -567,11 +581,41 @@ export const CrossOutwardCreate = () => {
         setSuccess(`Cross Stock-Out #${headerData.outwardNo} recorded successfully!`);
       }
 
-      // Clear draft upon successful database save
+      // Lock out auto-save and clear draft upon successful database save
+      hasSavedRef.current = true;
       try {
         clearActiveDraft('cross_outward');
         setRestoredBanner(null);
       } catch (e) {}
+
+      if (shouldPrint) {
+        const totalPkg = finalItems.reduce((sum, item) => sum + (Number(item.pkg) || 0), 0);
+        const totalFreight = finalItems.reduce(
+          (sum, item) =>
+            sum +
+            (Number(item.toPayAmount) || 0) +
+            (Number(item.tbbAmount) || 0) +
+            (Number(item.paidAmount) || 0) +
+            (Number(item.crossingFreight) || 0),
+          0
+        );
+        printRecordDetails({
+          title: `Cross Stock Out Receipt Details #${headerData.outwardNo}`,
+          fields: [
+            { label: 'Stock-Out No.', value: headerData.outwardNo },
+            { label: 'Date', value: formatDate(headerData.date) },
+            { label: 'Transporter', value: headerData.transporterName || '-' },
+            { label: 'From Station', value: headerData.fromStation || '-' },
+            { label: 'To Station', value: headerData.toStation || '-' },
+            { label: 'Vehicle No.', value: headerData.vehicleNo || '-' },
+            { label: 'Driver Name', value: headerData.driverName || '-' },
+            { label: 'Vehicle Owner', value: headerData.ownerName || '-' },
+            { label: 'Total PKG', value: `${totalPkg} Pkgs` },
+            { label: 'Total Freight', value: formatCurrency(totalFreight) },
+          ],
+          items: finalItems,
+        });
+      }
 
       setTimeout(() => {
         if (location.state?.returnPath) {
@@ -663,9 +707,38 @@ export const CrossOutwardCreate = () => {
             <button
               type="button"
               onClick={() => {
+                hasSavedRef.current = false;
                 clearActiveDraft('cross_outward');
                 setRestoredBanner(null);
                 setLrItems([]);
+                setEditingIndex(null);
+                setHeaderData({
+                  outwardNo: getNextCrossOutwardNo(outwards),
+                  date: getTodayDateString(),
+                  transporterName: '',
+                  fromStation: '',
+                  toStation: '',
+                  vehicleNo: '',
+                  memoNo: '',
+                  driverName: '',
+                  ownerName: '',
+                  isCrossOutward: true,
+                });
+                setItemForm({
+                  srNo: 1,
+                  lrNo: '',
+                  date: getTodayDateString(),
+                  consignorName: '',
+                  consigneeName: '',
+                  ctTo: '',
+                  fromStation: '',
+                  pkg: '',
+                  toPayAmount: '',
+                  tbbAmount: '',
+                  paidAmount: '',
+                  crossingFreight: '',
+                });
+                focusLRNoInput();
               }}
               className="px-3 py-2 bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 rounded-xl text-xs font-semibold transition-all cursor-pointer"
               title="Discard this draft and start with an empty manifest"
@@ -1447,7 +1520,7 @@ export const CrossOutwardCreate = () => {
           <button
             type="button"
             disabled={isSaving}
-            onClick={handleSaveCrossOutward}
+            onClick={() => handleSaveCrossOutward(false)}
             className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-black text-xs rounded-xl shadow-lg flex items-center space-x-1.5 transition-all ${
               isSaving
                 ? 'bg-slate-400 cursor-not-allowed opacity-80'
@@ -1470,34 +1543,20 @@ export const CrossOutwardCreate = () => {
 
           <button
             type="button"
-            onClick={() => {
-              const itemsToPrint = displayLrItems.filter((i) => !i.isDraftPreview || String(i.lrNo ?? '').trim() !== '...');
-              const totalFreight =
-                (Number(summary.toPay) || 0) +
-                (Number(summary.tbb) || 0) +
-                (Number(summary.paid) || 0) +
-                (Number(summary.crossingFreight) || 0);
-              printRecordDetails({
-                title: `Cross Stock Out Receipt Details #${headerData.outwardNo}`,
-                fields: [
-                  { label: 'Stock-Out No.', value: headerData.outwardNo },
-                  { label: 'Date', value: formatDate(headerData.date) },
-                  { label: 'Transporter', value: headerData.transporterName || '-' },
-                  { label: 'From Station', value: headerData.fromStation || '-' },
-                  { label: 'To Station', value: headerData.toStation || '-' },
-                  { label: 'Vehicle No.', value: headerData.vehicleNo || '-' },
-                  { label: 'Driver Name', value: headerData.driverName || '-' },
-                  { label: 'Vehicle Owner', value: headerData.ownerName || '-' },
-                  { label: 'Total PKG', value: `${summary.pkg || 0} Pkgs` },
-                  { label: 'Total Freight', value: formatCurrency(totalFreight) },
-                ],
-                items: itemsToPrint,
-              });
-            }}
-            className="w-full lg:w-auto justify-center px-5 py-2.5 bg-[#1d4ed8] hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 cursor-pointer transition-all"
+            disabled={isSaving}
+            onClick={() => handleSaveCrossOutward(true)}
+            className={`w-full lg:w-auto justify-center px-5 py-2.5 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 transition-all ${
+              isSaving
+                ? 'bg-slate-400 cursor-not-allowed opacity-80'
+                : 'bg-[#1d4ed8] hover:bg-blue-700 cursor-pointer'
+            }`}
           >
-            <Printer className="w-4 h-4 shrink-0" />
-            <span>Save &amp; Print Memo</span>
+            {isSaving ? (
+              <RotateCcw className="w-4 h-4 shrink-0 animate-spin" />
+            ) : (
+              <Printer className="w-4 h-4 shrink-0" />
+            )}
+            <span>{isSaving ? 'Saving...' : 'Save & Print Memo'}</span>
           </button>
         </div>
 
@@ -1575,6 +1634,7 @@ export const CrossOutwardCreate = () => {
         onClose={() => setIsVaultOpen(false)}
         type="cross_outward"
         onRestoreDraft={(entry) => {
+          hasSavedRef.current = false;
           if (entry.headerData) {
             setHeaderData((prev) => ({
               ...prev,
@@ -1583,6 +1643,13 @@ export const CrossOutwardCreate = () => {
           }
           if (entry.stagedItems) {
             setLrItems(entry.stagedItems);
+            setEditingIndex(null);
+            setItemForm((prev) => ({
+              ...prev,
+              srNo: entry.stagedItems.length + 1,
+              ctTo: prev.ctTo || entry.headerData?.toStation || '',
+              fromStation: prev.fromStation || entry.headerData?.fromStation || '',
+            }));
           }
           setRestoredBanner({
             count: entry.stagedItems?.length || 0,

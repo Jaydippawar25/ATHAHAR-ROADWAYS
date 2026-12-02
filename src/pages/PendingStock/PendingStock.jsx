@@ -21,20 +21,31 @@ export const PendingStock = () => {
   const navigate = useNavigate();
   const [selectedIds, setSelectedIds] = useState([]);
 
-  // Ensure every pending item carries its transporter name for filtering and display
+  // Ensure every pending item carries its transporter name for filtering and display (O(N+M) via Map)
   const enrichedPendingStock = useMemo(() => {
-    return (pendingStock || []).map((item) => {
-      if (item.transporterName && item.transporterName !== '-') {
-        return item;
-      }
-      const parentInw = inwards?.find(
-        (inw) => (item.inwardId && inw.id === item.inwardId) || (item.inwardNo && inw.inwardNo === item.inwardNo)
+    const inwardsMap = new Map();
+    for (const inw of inwards || []) {
+      if (!inw) continue;
+      if (inw.id) inwardsMap.set(String(inw.id), inw);
+      if (inw.inwardNo) inwardsMap.set(String(inw.inwardNo), inw);
+    }
+
+    return (pendingStock || [])
+      .map((item) => {
+        if (item.transporterName && item.transporterName !== '-') {
+          return item;
+        }
+        const parentInw =
+          (item.inwardId && inwardsMap.get(String(item.inwardId))) ||
+          (item.inwardNo && inwardsMap.get(String(item.inwardNo)));
+        return {
+          ...item,
+          transporterName: parentInw?.transporterName || item.transporterName || '-',
+        };
+      })
+      .sort((a, b) =>
+        compareDescendingDocNo(a.inwardNo, b.inwardNo, a.date || a.inwardDate, b.date || b.inwardDate, a.id, b.id)
       );
-      return {
-        ...item,
-        transporterName: parentInw?.transporterName || item.transporterName || '-',
-      };
-    }).sort((a, b) => compareDescendingDocNo(a.inwardNo, b.inwardNo, a.date || a.inwardDate, b.date || b.inwardDate, a.id, b.id));
   }, [pendingStock, inwards]);
 
   // Modal states for view, edit & delete

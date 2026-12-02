@@ -113,17 +113,33 @@ export const Dashboard = () => {
   const query = searchTerm.trim().toLowerCase();
 
   // Unified Master List of ALL LR Entries across Inward, Godown Pending Stock, Outward & Cross Stock-Out
+  // Only built on demand when searching or viewing an item, using O(N+M) Map lookups
   const combinedLREntries = useMemo(() => {
+    if (!query && !viewingItem) return [];
+
+    const inwardsById = new Map();
+    for (const inw of inwards || []) {
+      if (!inw) continue;
+      if (inw.id) inwardsById.set(String(inw.id), inw);
+      if (inw.inwardNo) inwardsById.set(String(inw.inwardNo), inw);
+    }
+
+    const outwardsById = new Map();
+    for (const out of outwards || []) {
+      if (!out) continue;
+      if (out.id) outwardsById.set(String(out.id), out);
+      if (out.outwardNo) outwardsById.set(String(out.outwardNo), out);
+    }
+
     const allLREntriesMap = new Map();
-    // High-speed indices to eliminate 5-million-iteration nested loops
     const inwardKeysByLR = new Map();
     const inwardKeysById = new Map();
 
     // 1. Inward Items
     (inwardItems || []).forEach((item, index) => {
-      const parentInw = (inwards || []).find(
-        (inw) => inw.id === item.inwardId || inw.inwardNo === item.inwardNo
-      );
+      const parentInw =
+        (item.inwardId && inwardsById.get(String(item.inwardId))) ||
+        (item.inwardNo && inwardsById.get(String(item.inwardNo)));
       const itemKey = item.id ? String(item.id) : `inw-item-${item.inwardNo || 'inw'}-${item.lrNo}-${index}`;
       const inwTrans = item.inwardTransporterName || item.transporterName || parentInw?.transporterName || '-';
       const inwStation = item.inwardFromStation || item.from || item.fromStation || parentInw?.from || parentInw?.fromStation || '-';
@@ -184,9 +200,9 @@ export const Dashboard = () => {
     const uniqueOutwardItems = Array.from(outwardByDispatchMap.values());
 
     uniqueOutwardItems.forEach((item, index) => {
-      const parentOut = (outwards || []).find(
-        (out) => out.id === item.outwardId || out.outwardNo === item.outwardNo
-      );
+      const parentOut =
+        (item.outwardId && outwardsById.get(String(item.outwardId))) ||
+        (item.outwardNo && outwardsById.get(String(item.outwardNo)));
       const isStockOut = Boolean(
         item.isCrossOutward ||
         parentOut?.isCrossOutward ||
@@ -323,7 +339,7 @@ export const Dashboard = () => {
       if (docCmp !== 0) return docCmp;
       return parseNumericCode(b.lrNo) - parseNumericCode(a.lrNo);
     });
-  }, [inwardItems, inwards, outwardItems, outwards]);
+  }, [inwardItems, inwards, outwardItems, outwards, query, viewingItem]);
 
   // Auto-switch search tab based on search query prefix
   useEffect(() => {
@@ -336,12 +352,31 @@ export const Dashboard = () => {
     }
   }, [query]);
 
-  // Enriched Inwards list with live child items metadata for instant master search
+  // Enriched Inwards list with live child items metadata for instant master search (O(N+M) via Map)
   const enrichedInwardsList = useMemo(() => {
+    if (!query) return [];
+    const itemsByInward = new Map();
+    for (const item of inwardItems || []) {
+      if (!item) continue;
+      if (item.inwardId) {
+        const k = String(item.inwardId);
+        if (!itemsByInward.has(k)) itemsByInward.set(k, []);
+        itemsByInward.get(k).push(item);
+      }
+      if (item.inwardNo) {
+        const k = String(item.inwardNo);
+        if (k !== String(item.inwardId || '')) {
+          if (!itemsByInward.has(k)) itemsByInward.set(k, []);
+          itemsByInward.get(k).push(item);
+        }
+      }
+    }
+
     return (inwards || []).map((inw) => {
-      const items = (inwardItems || []).filter(
-        (item) => item.inwardId === inw.id || item.inwardNo === inw.inwardNo
-      );
+      const items =
+        (inw.id && itemsByInward.get(String(inw.id))) ||
+        (inw.inwardNo && itemsByInward.get(String(inw.inwardNo))) ||
+        [];
       const consignors = Array.from(new Set(items.map((i) => i.consignorName).filter(Boolean))).join(', ');
       const consignees = Array.from(new Set(items.map((i) => i.consigneeName).filter(Boolean))).join(', ');
       const totalQty = items.length > 0 ? items.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0) : (Number(inw.totalQty) || 0);
@@ -363,7 +398,7 @@ export const Dashboard = () => {
         itemLrs: items.map((i) => String(i.lrNo || '').toLowerCase()),
       };
     }).sort((a, b) => compareDescendingDocNo(a.inwardNo, b.inwardNo, a.date, b.date, a.id, b.id));
-  }, [inwards, inwardItems]);
+  }, [inwards, inwardItems, query]);
 
   // Matched Inward Receipts for Master Search
   const matchedInwards = useMemo(() => {
@@ -424,12 +459,31 @@ export const Dashboard = () => {
       });
   }, [enrichedInwardsList, query, selectedStation, selectedTransporter]);
 
-  // Enriched Outwards list with live child items metadata for instant master search
+  // Enriched Outwards list with live child items metadata for instant master search (O(N+M) via Map)
   const enrichedOutwardsList = useMemo(() => {
+    if (!query) return [];
+    const itemsByOutward = new Map();
+    for (const item of outwardItems || []) {
+      if (!item) continue;
+      if (item.outwardId) {
+        const k = String(item.outwardId);
+        if (!itemsByOutward.has(k)) itemsByOutward.set(k, []);
+        itemsByOutward.get(k).push(item);
+      }
+      if (item.outwardNo) {
+        const k = String(item.outwardNo);
+        if (k !== String(item.outwardId || '')) {
+          if (!itemsByOutward.has(k)) itemsByOutward.set(k, []);
+          itemsByOutward.get(k).push(item);
+        }
+      }
+    }
+
     return (outwards || []).map((out) => {
-      const items = (outwardItems || []).filter(
-        (item) => item.outwardId === out.id || item.outwardNo === out.outwardNo
-      );
+      const items =
+        (out.id && itemsByOutward.get(String(out.id))) ||
+        (out.outwardNo && itemsByOutward.get(String(out.outwardNo))) ||
+        [];
       const consignors = Array.from(new Set(items.map((i) => i.consignorName).filter(Boolean))).join(', ');
       const consignees = Array.from(new Set(items.map((i) => i.consigneeName).filter(Boolean))).join(', ');
       const totalQty = items.length > 0 ? items.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0) : (Number(out.totalQty) || 0);
@@ -471,7 +525,7 @@ export const Dashboard = () => {
         itemLrs: items.map((i) => String(i.lrNo || '').toLowerCase()),
       };
     }).sort((a, b) => compareDescendingDocNo(a.outwardNo, b.outwardNo, a.date, b.date, a.id, b.id));
-  }, [outwards, outwardItems]);
+  }, [outwards, outwardItems, query]);
 
   // Matched Outward & Stock-Out Receipts for Master Search
   const matchedOutwards = useMemo(() => {
@@ -1205,7 +1259,7 @@ export const Dashboard = () => {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 text-slate-700">
-                            {matchedInwards.map((inw) => (
+                            {matchedInwards.slice(0, 50).map((inw) => (
                               <tr
                                 key={inw.id}
                                 className="hover:bg-blue-50/50 transition-colors group cursor-pointer"
@@ -1286,7 +1340,7 @@ export const Dashboard = () => {
 
                       {/* Mobile Cards for Inwards */}
                       <div className="md:hidden divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                        {matchedInwards.map((inw) => (
+                        {matchedInwards.slice(0, 50).map((inw) => (
                           <div
                             key={inw.id}
                             className="p-3.5 space-y-2 hover:bg-blue-50/30 transition-colors cursor-pointer"
@@ -1398,7 +1452,7 @@ export const Dashboard = () => {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 text-slate-700">
-                            {matchedOutwards.map((out) => (
+                            {matchedOutwards.slice(0, 50).map((out) => (
                               <tr
                                 key={out.id}
                                 className="hover:bg-purple-50/50 transition-colors group cursor-pointer"
@@ -1490,7 +1544,7 @@ export const Dashboard = () => {
 
                       {/* Mobile Cards for Outwards */}
                       <div className="md:hidden divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                        {matchedOutwards.map((out) => (
+                        {matchedOutwards.slice(0, 50).map((out) => (
                           <div
                             key={out.id}
                             className="p-3.5 space-y-2 hover:bg-purple-50/30 transition-colors cursor-pointer"
@@ -1604,7 +1658,7 @@ export const Dashboard = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {matchedAllLRs.map((item, idx) => {
+                    {matchedAllLRs.slice(0, 50).map((item, idx) => {
                       const toPay = Number(item.toPayAmount) || 0;
                       const paid = Number(item.paidAmount) || 0;
                       const tbb = Number(item.tbbAmount) || 0;
@@ -1746,7 +1800,7 @@ export const Dashboard = () => {
 
               {/* Mobile View: Cards */}
               <div className="md:hidden divide-y divide-slate-100">
-                {matchedAllLRs.map((item, idx) => {
+                {matchedAllLRs.slice(0, 50).map((item, idx) => {
                   const toPay = Number(item.toPayAmount) || 0;
                   const paid = Number(item.paidAmount) || 0;
                   const tbb = Number(item.tbbAmount) || 0;
