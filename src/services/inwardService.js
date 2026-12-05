@@ -7,9 +7,33 @@ seedInitialData();
 export const getAllInwards = () => {
   const raw = getStoredItem(STORAGE_KEYS.INWARDS);
   if (!Array.isArray(raw)) return [];
-  return [...raw].sort((a, b) =>
+
+  const seenMap = new Map();
+  let hasDuplicates = false;
+  for (const inv of raw) {
+    if (!inv) continue;
+    const key = String(inv.inwardNo || inv.id || '').trim().toLowerCase();
+    if (!key) continue;
+    if (!seenMap.has(key)) {
+      seenMap.set(key, inv);
+    } else {
+      hasDuplicates = true;
+      const existing = seenMap.get(key);
+      const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+      const currTime = new Date(inv.updatedAt || inv.createdAt || 0).getTime();
+      if (currTime >= existingTime) {
+        seenMap.set(key, { ...existing, ...inv });
+      }
+    }
+  }
+
+  const list = Array.from(seenMap.values()).sort((a, b) =>
     compareDescendingDocNo(a.inwardNo, b.inwardNo, a.date, b.date, a.id, b.id)
   );
+  if (hasDuplicates && list.length !== raw.length) {
+    setStoredItemLocalOnly(STORAGE_KEYS.INWARDS, list);
+  }
+  return list;
 };
 
 export const getNextInwardNo = (inwardsList) => {
@@ -65,8 +89,19 @@ export const getAllInwardItems = () => {
     if (!item) continue;
     const inwKey = String(item.inwardNo || item.inwardId || '').trim().toLowerCase();
     const lrKey = String(item.lrNo ?? '').trim().toLowerCase();
-    // Unique key respects distinct items (item.id), preventing deletion of multiple LRs
-    const uniqueKey = item.id ? String(item.id).trim() : `${inwKey}__${lrKey}__${item.consigneeName || ''}__${item.pkg || ''}`;
+    const cneeKey = String(item.consigneeName ?? '').trim().toLowerCase();
+    const cnorKey = String(item.consignorName ?? '').trim().toLowerCase();
+    const pkgKey = Number(item.pkg) || 0;
+    const toPayKey = Number(item.toPayAmount) || 0;
+    const tbbKey = Number(item.tbbAmount) || 0;
+    const paidKey = Number(item.paidAmount) || 0;
+    // Deduplicate identical LR records within the same inward receipt even if saved twice with different IDs
+    const uniqueKey =
+      inwKey && lrKey
+        ? `${inwKey}__${lrKey}__${cneeKey}__${cnorKey}__${pkgKey}__${toPayKey}__${tbbKey}__${paidKey}`
+        : item.id
+        ? String(item.id).trim()
+        : `${inwKey}__${lrKey}__${cneeKey}__${pkgKey}`;
 
     if (!uniqueKey) continue;
 
@@ -75,22 +110,29 @@ export const getAllInwardItems = () => {
     } else {
       hasDuplicates = true;
       const existing = seenMap.get(uniqueKey);
-      const isDelivered =
+      const isExistingDelivered =
         existing.status === STATUS.DELIVERED ||
+        Boolean(existing.outwardNo && existing.outwardNo !== '-' && !existing.outwardNo.toUpperCase().startsWith('STOCK-OUT'));
+      const isItemDelivered =
         item.status === STATUS.DELIVERED ||
         Boolean(item.outwardNo && item.outwardNo !== '-' && !item.outwardNo.toUpperCase().startsWith('STOCK-OUT'));
+      const isDelivered = isExistingDelivered || isItemDelivered;
+
+      // Prefer the dispatched/delivered record as primary so outward details & transporter stay intact
+      const primary = isItemDelivered && !isExistingDelivered ? item : isExistingDelivered && !isItemDelivered ? existing : item;
+      const secondary = primary === item ? existing : item;
 
       const resolvedOutNo =
-        item.outwardNo && item.outwardNo !== '-' ? item.outwardNo : existing.outwardNo;
+        primary.outwardNo && primary.outwardNo !== '-' ? primary.outwardNo : secondary.outwardNo;
       const resolvedOutDate =
-        item.outwardDate && item.outwardDate !== '-' ? item.outwardDate : existing.outwardDate;
+        primary.outwardDate && primary.outwardDate !== '-' ? primary.outwardDate : secondary.outwardDate;
 
       seenMap.set(uniqueKey, {
-        ...existing,
-        ...item,
-        status: isDelivered ? STATUS.DELIVERED : (existing.status || item.status || STATUS.PENDING),
-        outwardNo: resolvedOutNo || existing.outwardNo || item.outwardNo || '-',
-        outwardDate: resolvedOutDate || existing.outwardDate || item.outwardDate || '-',
+        ...secondary,
+        ...primary,
+        status: isDelivered ? STATUS.DELIVERED : (primary.status || secondary.status || STATUS.PENDING),
+        outwardNo: resolvedOutNo || '-',
+        outwardDate: resolvedOutDate || '-',
         pkg: Math.max(Number(existing.pkg) || 0, Number(item.pkg) || 0),
         toPayAmount: Math.max(Number(existing.toPayAmount) || 0, Number(item.toPayAmount) || 0),
         tbbAmount: Math.max(Number(existing.tbbAmount) || 0, Number(item.tbbAmount) || 0),
@@ -337,6 +379,23 @@ export const createInward = async (headerData, lrItems, currentUser = 'Operator'
   const inwards = getAllInwards();
   const inwardItems = getAllInwardItems();
 
+  const requestedNo = String(headerData.inwardNo || '').trim();
+  const existingByNo = requestedNo
+    ? inwards.find((inv) => String(inv.inwardNo || '').trim().toLowerCase() === requestedNo.toLowerCase())
+    : null;
+
+  if (existingByNo) {
+    const reqVeh = String(headerData.vehicleNo || '').trim().toLowerCase();
+    const existVeh = String(existingByNo.vehicleNo || '').trim().toLowerCase();
+    // If same inwardNo and same vehicle (double-submit), update in-place instead of creating a duplicate
+    if (reqVeh && existVeh && reqVeh === existVeh) {
+      return updateFullInward(existingByNo.id, headerData, lrItems, currentUser, allowPendingDuplicates);
+    }
+  }
+
+  const finalInwardNo =
+    existingByNo || !requestedNo ? getNextInwardNo(inwards) : requestedNo;
+
   const inwardId = `inw-${Date.now()}`;
   const totalQty = lrItems.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0);
   const totalToPay = lrItems.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0);
@@ -348,7 +407,7 @@ export const createInward = async (headerData, lrItems, currentUser = 'Operator'
 
   const newInwardHeader = {
     id: inwardId,
-    inwardNo: headerData.inwardNo || getNextInwardNo(inwards),
+    inwardNo: finalInwardNo,
     date: headerData.date,
     transporterName: headerData.transporterName || 'ATHAHAR ROADWAYS MAIN',
     vehicleNo: headerData.vehicleNo || 'MH-04-FK-1234',
@@ -762,9 +821,11 @@ export const updateFullInward = async (inwardId, headerData, lrItems, currentUse
   });
 
   const rebuiltIds = new Set(rebuiltItems.map((i) => i.id));
+  const resolvedNoLower = String(updatedHeaderFields.inwardNo || '').trim().toLowerCase();
   const otherInwardItems = inwardItems.filter(
     (item) =>
       item.inwardId !== resolvedInwardId &&
+      (!resolvedNoLower || String(item.inwardNo || '').trim().toLowerCase() !== resolvedNoLower) &&
       !existingChildIds.has(item.id) &&
       !rebuiltIds.has(item.id)
   );

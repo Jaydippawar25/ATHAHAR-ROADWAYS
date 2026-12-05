@@ -430,14 +430,6 @@ export const InwardCreate = () => {
       setEditingIndex(null);
     }
 
-    if (editingInwardId && nextItems.length > 0) {
-      try {
-        handleUpdateFullInward(editingInwardId, headerData, nextItems, user?.displayName || 'Operator');
-      } catch (err) {
-        // Ignore transient validation error until final save
-      }
-    }
-
     resetForm(nextItems.length);
     focusLRNoInput();
   };
