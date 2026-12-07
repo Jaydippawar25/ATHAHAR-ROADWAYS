@@ -1,4 +1,5 @@
 import { getStoredItem, setStoredItem, setStoredItemLocalOnly, STORAGE_KEYS, seedInitialData } from './mockStorage';
+import { clearInwardCaches } from './inwardService';
 import { STATUS } from '../utils/constants';
 import { compareDescendingDocNo } from '../utils/numberUtils';
 
@@ -630,6 +631,8 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
       ownerName: isCrossOutward ? (headerData.ownerName || item.ownerName || '') : '',
       memoNo: isCrossOutward ? (headerData.memoNo || item.memoNo || '') : '',
       isCrossOutward,
+      inwardId: isCrossOutward ? null : (item.inwardId || null),
+      inwardNo: isCrossOutward ? '-' : (item.inwardNo || '-'),
       inwardItemId: isCrossOutward ? null : item.id,
       lrNo: String(item.lrNo ?? '').trim(),
       inwardDate: isCrossOutward ? '-' : (item.date || item.inwardDate || headerData.date),
@@ -657,21 +660,22 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
     inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
     const inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
     updatedInwardItems = inwardItems.map((item) => {
+      const itemInwNo = String(item.inwardNo || '').trim().toLowerCase();
       const lrKey = String(item.lrNo ?? '').trim().toLowerCase();
       const matchedPending = selectedPendingItems.find((p) => {
-        // Precise ID match when IDs exist so duplicate LR numbers from the same transporter never cross-match
+        // Precise ID match when IDs exist
         if (item.id && (p.id || p.inwardItemId)) {
-          return p.id === item.id || p.inwardItemId === item.id;
+          if (p.id === item.id || p.inwardItemId === item.id) return true;
         }
 
+        // Fallback match by inwardNo + lrNo (handles merged/deduplicated IDs)
+        const pInwNo = String(p.inwardNo || '').trim().toLowerCase();
         const pLR = String(p.lrNo ?? '').trim().toLowerCase();
-        if (pLR !== lrKey) return false;
+        if (itemInwNo && pInwNo && itemInwNo === pInwNo && pLR && pLR === lrKey) {
+          return true;
+        }
 
-        const pTrans = String(p.inwardTransporterName || p.transporterName || '').trim().toLowerCase();
-        const itemTrans = String(item.inwardTransporterName || item.transporterName || '').trim().toLowerCase();
-        if (pTrans && itemTrans && pTrans !== itemTrans) return false;
-
-        return true;
+        return false;
       });
 
       if (matchedPending) {
@@ -739,6 +743,7 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
   const updatedOutwardItems = [...newOutwardItemsList, ...outwardItems];
 
   clearOutwardCaches();
+  clearInwardCaches();
   const savePromises = [
     setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true),
     setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems, true),
@@ -811,6 +816,7 @@ export const deleteOutward = (outwardId) => {
   });
 
   clearOutwardCaches();
+  clearInwardCaches();
   setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
   setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems);
   return true;
@@ -934,6 +940,7 @@ export const updateOutwardHeader = (outwardId, updatedFields) => {
   }
 
   clearOutwardCaches();
+  clearInwardCaches();
   setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
   setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems);
   return true;
@@ -1200,6 +1207,8 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
       ownerName: isCrossOutward ? (headerData.ownerName || item.ownerName || matchedOld?.ownerName || '') : '',
       memoNo: isCrossOutward ? (headerData.memoNo || item.memoNo || matchedOld?.memoNo || '') : '',
       isCrossOutward,
+      inwardId: isCrossOutward ? null : (item.inwardId || matchedOld?.inwardId || null),
+      inwardNo: isCrossOutward ? '-' : (item.inwardNo || matchedOld?.inwardNo || '-'),
       inwardItemId: isCrossOutward ? null : (item.inwardItemId || matchedOld?.inwardItemId || item.id),
       lrNo: String(item.lrNo ?? '').trim(),
       inwardDate: isCrossOutward ? '-' : (matchedOld?.inwardDate || item.inwardDate || item.date || headerData.date),
@@ -1227,12 +1236,22 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
     inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
 
     const selectedByInwardId = new Map();
+    const selectedByInwardAndLR = new Map();
     newOutwardItemsList.forEach((outItem) => {
       if (outItem.inwardItemId) selectedByInwardId.set(outItem.inwardItemId, outItem);
+      const inwKey = String(outItem.inwardNo || '').trim().toLowerCase();
+      const lrKey = String(outItem.lrNo ?? '').trim().toLowerCase();
+      if (inwKey && inwKey !== '-' && lrKey) {
+        selectedByInwardAndLR.set(`${inwKey}__${lrKey}`, outItem);
+      }
     });
 
     inwardItems = inwardItems.map((item) => {
-      const matchedOut = selectedByInwardId.get(item.id);
+      const inwKey = String(item.inwardNo || '').trim().toLowerCase();
+      const lrKey = String(item.lrNo ?? '').trim().toLowerCase();
+      const matchedOut =
+        selectedByInwardId.get(item.id) ||
+        (inwKey && lrKey ? selectedByInwardAndLR.get(`${inwKey}__${lrKey}`) : null);
       if (matchedOut) {
         return {
           ...item,
@@ -1301,6 +1320,8 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
 
   const updatedOutwardItems = [...newOutwardItemsList, ...otherOutwardItems];
 
+  clearOutwardCaches();
+  clearInwardCaches();
   const savePromises = [
     setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true),
     setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, updatedOutwardItems, true),

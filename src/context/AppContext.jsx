@@ -87,6 +87,7 @@ export const AppProvider = ({ children }) => {
 
   const invalidateOutwardData = () => {
     clearOutwardCaches();
+    clearInwardCaches();
     setOutwards(getAllOutwards());
     setOutwardItems(getAllOutwardItems());
     setInwardItems(getAllInwardItems());

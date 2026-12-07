@@ -60,6 +60,7 @@ export const getNextInwardNo = (inwardsList) => {
 
 let cachedInwardItems = null;
 let lastRawInwardItemsRef = null;
+let lastOutwardItemsRefForInward = null;
 let cachedPendingStock = null;
 let lastInwardItemsForPendingRef = null;
 let cachedPendingMap = null;
@@ -68,27 +69,102 @@ let lastPendingItemsRef = null;
 export const clearInwardCaches = () => {
   cachedInwardItems = null;
   lastRawInwardItemsRef = null;
+  lastOutwardItemsRefForInward = null;
   cachedPendingStock = null;
   lastInwardItemsForPendingRef = null;
   cachedPendingMap = null;
   lastPendingItemsRef = null;
 };
 
+const buildDispatchedOutwardMaps = (outwardItems) => {
+  const byInwardItemId = new Map();
+  const byInwardAndLR = new Map();
+
+  if (!Array.isArray(outwardItems)) {
+    return { byInwardItemId, byInwardAndLR };
+  }
+
+  for (const outItem of outwardItems) {
+    if (!outItem) continue;
+    const outNo = String(outItem.outwardNo || '').trim();
+    const isCross = Boolean(
+      outItem.isCrossOutward || outNo.toUpperCase().startsWith('STOCK-OUT')
+    );
+    if (isCross) continue;
+    if (!outNo || outNo === '-') continue;
+
+    if (outItem.inwardItemId) {
+      byInwardItemId.set(String(outItem.inwardItemId).trim(), outItem);
+    }
+    const inwKey = String(outItem.inwardNo || '').trim().toLowerCase();
+    const lrKey = String(outItem.lrNo ?? '').trim().toLowerCase();
+    if (inwKey && inwKey !== '-' && lrKey) {
+      byInwardAndLR.set(`${inwKey}__${lrKey}`, outItem);
+    }
+  }
+
+  return { byInwardItemId, byInwardAndLR };
+};
+
 export const getAllInwardItems = () => {
   const rawList = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
   if (!Array.isArray(rawList)) return [];
+  const outwardItems = getStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, []);
 
-  if (cachedInwardItems && rawList === lastRawInwardItemsRef) {
+  if (
+    cachedInwardItems &&
+    rawList === lastRawInwardItemsRef &&
+    outwardItems === lastOutwardItemsRefForInward
+  ) {
     return cachedInwardItems;
   }
 
+  const { byInwardItemId, byInwardAndLR } = buildDispatchedOutwardMaps(outwardItems);
   const seenMap = new Map();
   let hasDuplicates = false;
 
-  for (const item of rawList) {
-    if (!item) continue;
-    const inwKey = String(item.inwardNo || item.inwardId || '').trim().toLowerCase();
-    const lrKey = String(item.lrNo ?? '').trim().toLowerCase();
+  for (const rawItem of rawList) {
+    if (!rawItem) continue;
+    const inwKey = String(rawItem.inwardNo || rawItem.inwardId || '').trim().toLowerCase();
+    const lrKey = String(rawItem.lrNo ?? '').trim().toLowerCase();
+
+    // Self-heal: if this inward LR already exists in standard outwardItems, ensure it is marked DELIVERED
+    const matchedOut =
+      (rawItem.id && byInwardItemId.get(String(rawItem.id).trim())) ||
+      (inwKey && lrKey ? byInwardAndLR.get(`${inwKey}__${lrKey}`) : null);
+
+    let item = rawItem;
+    if (
+      matchedOut &&
+      (rawItem.status !== STATUS.DELIVERED || !rawItem.outwardNo || rawItem.outwardNo === '-')
+    ) {
+      hasDuplicates = true;
+      item = {
+        ...rawItem,
+        status: STATUS.DELIVERED,
+        outwardId: matchedOut.outwardId || rawItem.outwardId,
+        outwardNo: matchedOut.outwardNo || rawItem.outwardNo,
+        outwardDate: matchedOut.outwardDate || rawItem.outwardDate,
+        outwardVehicleNo:
+          matchedOut.outwardVehicleNo || matchedOut.vehicleNo || rawItem.outwardVehicleNo || '',
+        outwardDriverName:
+          matchedOut.outwardDriverName || matchedOut.driverName || rawItem.outwardDriverName || '',
+        outwardTransporterName:
+          matchedOut.outwardTransporterName ||
+          matchedOut.transporterName ||
+          rawItem.outwardTransporterName ||
+          '',
+        outwardFromStation:
+          matchedOut.outwardFromStation ||
+          matchedOut.from ||
+          rawItem.outwardFromStation ||
+          '',
+        deliveryPersonName:
+          matchedOut.deliveryPersonName || rawItem.deliveryPersonName || '-',
+        deliveredAt: matchedOut.deliveredAt || rawItem.deliveredAt || new Date().toISOString(),
+      };
+    }
+
     const cneeKey = String(item.consigneeName ?? '').trim().toLowerCase();
     const cnorKey = String(item.consignorName ?? '').trim().toLowerCase();
     const pkgKey = Number(item.pkg) || 0;
@@ -142,11 +218,12 @@ export const getAllInwardItems = () => {
   }
 
   const deduplicated = Array.from(seenMap.values());
-  if (hasDuplicates && deduplicated.length !== rawList.length) {
+  if (hasDuplicates) {
     setStoredItemLocalOnly(STORAGE_KEYS.INWARD_ITEMS, deduplicated);
   }
   cachedInwardItems = deduplicated;
-  lastRawInwardItemsRef = deduplicated;
+  lastRawInwardItemsRef = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
+  lastOutwardItemsRefForInward = outwardItems;
   return deduplicated;
 };
 
