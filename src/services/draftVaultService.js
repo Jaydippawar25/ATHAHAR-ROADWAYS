@@ -19,7 +19,7 @@ const VAULT_KEYS = {
   outward: 'athahar_outward_draft_vault',
 };
 
-const MAX_VAULT_ITEMS = 15;
+const MAX_VAULT_ITEMS = 25;
 
 /**
  * Get current active draft
@@ -66,21 +66,38 @@ export const saveActiveDraft = (type, headerData, items) => {
   };
 
   try {
-    // 1. Save active draft to localStorage
     localStorage.setItem(key, JSON.stringify(draftPayload));
-
-    // 2. Dual-save to enterprise IndexedDB for limitless persistence
     saveIDBDraft(type, draftPayload).catch(() => {});
 
-    // 3. Mirror into Vault history if it has items
     if (stagedItems.length > 0) {
       pushToVault(type, draftPayload);
     }
   } catch (e) {
     console.warn(`[DraftVault] Error writing active draft "${type}":`, e);
-    // If localStorage failed (e.g. quota limit), ensure IndexedDB has it!
     saveIDBDraft(type, draftPayload).catch(() => {});
   }
+};
+
+/**
+ * Explicitly archive a committed (saved) manifest into both local Vault and IndexedDB Vault
+ * so even if a remote chunk fails later, every saved receipt's LR list has an indelible local copy.
+ */
+export const saveCommittedManifestSnapshot = (type, headerData, items) => {
+  const stagedItems = Array.isArray(items) ? items : [];
+  if (stagedItems.length === 0) return;
+  const manifestNo = headerData?.inwardNo || headerData?.outwardNo || 'Saved';
+  const payload = {
+    id: `committed_${type}_${String(manifestNo).replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    type,
+    manifestNo,
+    headerData: headerData || {},
+    stagedItems,
+    itemCount: stagedItems.length,
+    committed: true,
+    savedAt: new Date().toISOString(),
+  };
+  pushToVault(type, payload);
+  saveIDBVaultSnapshot(payload).catch(() => {});
 };
 
 /**
@@ -113,18 +130,29 @@ export const getDraftVault = (type) => {
 };
 
 /**
- * Push or update a snapshot in the rolling Vault
+ * Push or update a snapshot in the rolling Vault (mirrored to IndexedDB)
  */
 export const pushToVault = (type, snapshot) => {
   const vaultKey = VAULT_KEYS[type];
   if (!vaultKey) return;
 
+  const newVaultEntry = {
+    id: snapshot.id || `vault_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    type,
+    manifestNo: snapshot.manifestNo,
+    headerData: snapshot.headerData,
+    stagedItems: snapshot.stagedItems,
+    itemCount: snapshot.stagedItems.length,
+    committed: Boolean(snapshot.committed),
+    savedAt: snapshot.savedAt || new Date().toISOString(),
+  };
+
+  saveIDBVaultSnapshot(newVaultEntry).catch(() => {});
+
   try {
     const vault = getDraftVault(type);
     const manifestNo = snapshot.manifestNo || 'Draft';
 
-    // If an existing entry matches the same manifestNo, update it in place
-    // (Do not match by vehicleNo alone, otherwise a later trip with the same truck overwrites earlier manifests)
     const existingIndex = vault.findIndex((entry) => {
       const sameManifest =
         entry.manifestNo &&
@@ -133,25 +161,14 @@ export const pushToVault = (type, snapshot) => {
       return Boolean(sameManifest);
     });
 
-    const newVaultEntry = {
-      id: snapshot.id || `vault_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      manifestNo: snapshot.manifestNo,
-      headerData: snapshot.headerData,
-      stagedItems: snapshot.stagedItems,
-      itemCount: snapshot.stagedItems.length,
-      savedAt: snapshot.savedAt || new Date().toISOString(),
-    };
-
     if (existingIndex >= 0) {
-      // Update in-place only if new has equal or more items
-      if (newVaultEntry.itemCount >= vault[existingIndex].itemCount) {
+      if (newVaultEntry.committed || newVaultEntry.itemCount >= vault[existingIndex].itemCount) {
         vault[existingIndex] = newVaultEntry;
       }
     } else {
       vault.unshift(newVaultEntry);
     }
 
-    // Keep within MAX_VAULT_ITEMS
     const trimmed = vault.slice(0, MAX_VAULT_ITEMS);
     localStorage.setItem(vaultKey, JSON.stringify(trimmed));
   } catch (e) {

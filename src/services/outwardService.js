@@ -1,4 +1,14 @@
-import { getStoredItem, setStoredItem, setStoredItemLocalOnly, STORAGE_KEYS, seedInitialData } from './mockStorage';
+import {
+  getStoredItem,
+  setStoredItem,
+  setStoredItemLocalOnly,
+  ensureStorageHydrated,
+  recordDeletedIds,
+  clearTombstonesForIds,
+  STORAGE_KEYS,
+  seedInitialData,
+} from './mockStorage';
+import { saveCommittedManifestSnapshot } from './draftVaultService';
 import { clearInwardCaches } from './inwardService';
 import { STATUS } from '../utils/constants';
 import { compareDescendingDocNo } from '../utils/numberUtils';
@@ -526,6 +536,8 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
     throw new Error('Outward transaction must include at least one LR.');
   }
 
+  await ensureStorageHydrated();
+
   const outwards = getAllOutwards();
   const normalizedNo = String(headerData.outwardNo || '').trim().toLowerCase();
 
@@ -656,6 +668,7 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
   let updatedInwardItems = null;
   let inwards = null;
 
+  const nowIso = new Date().toISOString();
   if (!isCrossOutward) {
     inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
     const inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
@@ -696,7 +709,8 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
             item.deliveryPersonName ||
             '-',
           status: STATUS.DELIVERED,
-          deliveredAt: new Date().toISOString(),
+          deliveredAt: nowIso,
+          updatedAt: nowIso,
           deliveredBy: currentUser,
           outwardId,
           outwardNo: newOutwardHeader.outwardNo,
@@ -732,6 +746,7 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
         totalToPay: parentItems.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0),
         totalTbb: parentItems.reduce((acc, curr) => acc + (Number(curr.tbbAmount) || 0), 0),
         totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
+        updatedAt: nowIso,
       };
     });
   }
@@ -741,6 +756,12 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
     compareDescendingDocNo(a.outwardNo, b.outwardNo, a.date, b.date, a.id, b.id)
   );
   const updatedOutwardItems = [...newOutwardItemsList, ...outwardItems];
+
+  clearTombstonesForIds(STORAGE_KEYS.OUTWARDS, [outwardId]);
+  clearTombstonesForIds(
+    STORAGE_KEYS.OUTWARD_ITEMS,
+    newOutwardItemsList.map((i) => i.id).filter(Boolean)
+  );
 
   clearOutwardCaches();
   clearInwardCaches();
@@ -756,12 +777,19 @@ export const createOutward = async (headerData, selectedPendingItems, currentUse
   }
   await Promise.all(savePromises);
 
+  saveCommittedManifestSnapshot(
+    isCrossOutward ? 'cross_outward' : 'outward',
+    newOutwardHeader,
+    newOutwardItemsList
+  );
+
   return newOutwardHeader;
 };
 
 export const deleteOutward = (outwardId) => {
   let outwards = getAllOutwards();
   let outwardItems = getAllOutwardItems();
+  const nowIso = new Date().toISOString();
 
   const targetOutward = outwards.find(
     (out) =>
@@ -797,12 +825,25 @@ export const deleteOutward = (outwardId) => {
         return {
           ...rest,
           status: STATUS.PENDING,
+          updatedAt: nowIso,
         };
       }
       return item;
     });
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems);
+    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true);
   }
+
+  const removedOutwardIds = outwards
+    .filter((out) => out.id === targetId || (targetNoLower && String(out.outwardNo || '').trim().toLowerCase() === targetNoLower))
+    .map((out) => out.id)
+    .filter(Boolean);
+  const removedItemIds = outwardItems
+    .filter((item) => item.outwardId === targetId || (targetNoLower && String(item.outwardNo || '').trim().toLowerCase() === targetNoLower))
+    .map((item) => item.id)
+    .filter(Boolean);
+
+  recordDeletedIds(STORAGE_KEYS.OUTWARDS, removedOutwardIds);
+  recordDeletedIds(STORAGE_KEYS.OUTWARD_ITEMS, removedItemIds);
 
   outwards = outwards.filter((out) => {
     if (out.id === targetId) return false;
@@ -817,14 +858,21 @@ export const deleteOutward = (outwardId) => {
 
   clearOutwardCaches();
   clearInwardCaches();
-  setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
-  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems);
+  setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, {
+    immediate: true,
+    allowEmptyClear: outwards.length === 0,
+  });
+  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems, {
+    immediate: true,
+    allowEmptyClear: outwardItems.length === 0,
+  });
   return true;
 };
 
 export const deleteOutwardItem = (outwardItemId) => {
   let outwardItems = getAllOutwardItems();
   let outwards = getAllOutwards();
+  const nowIso = new Date().toISOString();
 
   const targetItem = outwardItems.find((item) => item.id === outwardItemId);
   if (!targetItem) return false;
@@ -843,15 +891,22 @@ export const deleteOutwardItem = (outwardItemId) => {
         return {
           ...rest,
           status: STATUS.PENDING,
+          updatedAt: nowIso,
         };
       }
       return item;
     });
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems);
+    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true);
   }
 
+  recordDeletedIds(STORAGE_KEYS.OUTWARD_ITEMS, [outwardItemId]);
   outwardItems = outwardItems.filter((item) => item.id !== outwardItemId);
-  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems);
+  clearOutwardCaches();
+  clearInwardCaches();
+  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems, {
+    immediate: true,
+    allowEmptyClear: outwardItems.length === 0,
+  });
 
   // Recalculate totals for parent outward header
   if (targetItem.outwardId) {
@@ -864,11 +919,12 @@ export const deleteOutwardItem = (outwardItemId) => {
           totalToPay: parentItems.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0),
           totalTbb: parentItems.reduce((acc, curr) => acc + (Number(curr.tbbAmount) || 0), 0),
           totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
+          updatedAt: nowIso,
         };
       }
       return out;
     });
-    setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
+    setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true);
   }
 
   return true;
@@ -877,6 +933,7 @@ export const deleteOutwardItem = (outwardItemId) => {
 export const updateOutwardHeader = (outwardId, updatedFields) => {
   let outwards = getAllOutwards();
   let outwardItems = getAllOutwardItems();
+  const nowIso = new Date().toISOString();
 
   const targetOutward = outwards.find(
     (out) =>
@@ -893,7 +950,7 @@ export const updateOutwardHeader = (outwardId, updatedFields) => {
 
   outwards = outwards.map((out) =>
     out.id === targetId || (targetNoLower && String(out.outwardNo || '').trim().toLowerCase() === targetNoLower)
-      ? { ...out, ...updatedFields }
+      ? { ...out, ...updatedFields, updatedAt: nowIso }
       : out
   ).sort((a, b) =>
     compareDescendingDocNo(a.outwardNo, b.outwardNo, a.date, b.date, a.id, b.id)
@@ -914,6 +971,7 @@ export const updateOutwardHeader = (outwardId, updatedFields) => {
         from: updatedFields.from ?? item.from,
         outwardDate: updatedFields.date ?? item.outwardDate,
         deliveryPersonName: updatedFields.deliveryPersonName ?? item.deliveryPersonName,
+        updatedAt: nowIso,
       };
     }
     return item;
@@ -932,23 +990,25 @@ export const updateOutwardHeader = (outwardId, updatedFields) => {
           outwardDriverName: updatedFields.driverName ?? item.outwardDriverName,
           outwardDate: updatedFields.date ?? item.outwardDate,
           deliveryPersonName: updatedFields.deliveryPersonName ?? item.deliveryPersonName,
+          updatedAt: nowIso,
         };
       }
       return item;
     });
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems);
+    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true);
   }
 
   clearOutwardCaches();
   clearInwardCaches();
-  setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
-  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems);
+  setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true);
+  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems, true);
   return true;
 };
 
 export const updateOutwardItem = (itemId, updatedFields) => {
   let outwardItems = getAllOutwardItems();
   let outwards = getAllOutwards();
+  const nowIso = new Date().toISOString();
 
   outwardItems = outwardItems.map((item) => {
     if (item.id === itemId) {
@@ -960,12 +1020,15 @@ export const updateOutwardItem = (itemId, updatedFields) => {
         tbbAmount: updatedFields.tbbAmount !== undefined ? Number(updatedFields.tbbAmount) : item.tbbAmount,
         paidAmount: updatedFields.paidAmount !== undefined ? Number(updatedFields.paidAmount) : item.paidAmount,
         crossingFreight: updatedFields.crossingFreight !== undefined ? Number(updatedFields.crossingFreight) : (item.crossingFreight || 0),
+        updatedAt: nowIso,
       };
     }
     return item;
   });
 
-  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems);
+  clearOutwardCaches();
+  clearInwardCaches();
+  setStoredItem(STORAGE_KEYS.OUTWARD_ITEMS, outwardItems, true);
 
   const targetItem = outwardItems.find((item) => item.id === itemId);
   const isCrossOutward = Boolean(
@@ -994,11 +1057,12 @@ export const updateOutwardItem = (itemId, updatedFields) => {
           deliveryPersonName: targetItem.deliveryPersonName,
           outwardVehicleNo: targetItem.outwardVehicleNo || targetItem.vehicleNo || inwItem.outwardVehicleNo,
           outwardDriverName: targetItem.outwardDriverName || targetItem.driverName || inwItem.outwardDriverName,
+          updatedAt: nowIso,
         };
       }
       return inwItem;
     });
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems);
+    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems, true);
 
     // Recalculate parent inwards totals
     inwards = inwards.map((inv) => {
@@ -1016,9 +1080,10 @@ export const updateOutwardItem = (itemId, updatedFields) => {
         totalToPay: parentItems.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0),
         totalTbb: parentItems.reduce((acc, curr) => acc + (Number(curr.tbbAmount) || 0), 0),
         totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
+        updatedAt: nowIso,
       };
     });
-    setStoredItem(STORAGE_KEYS.INWARDS, inwards);
+    setStoredItem(STORAGE_KEYS.INWARDS, inwards, true);
   }
 
   if (targetItem && (targetItem.outwardId || targetItem.outwardNo)) {
@@ -1035,11 +1100,12 @@ export const updateOutwardItem = (itemId, updatedFields) => {
           totalToPay: parentItems.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0),
           totalTbb: parentItems.reduce((acc, curr) => acc + (Number(curr.tbbAmount) || 0), 0),
           totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
+          updatedAt: nowIso,
         };
       }
       return out;
     });
-    setStoredItem(STORAGE_KEYS.OUTWARDS, outwards);
+    setStoredItem(STORAGE_KEYS.OUTWARDS, outwards, true);
   }
 
   return true;
@@ -1049,6 +1115,9 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
   if (!selectedPendingItems || selectedPendingItems.length === 0) {
     throw new Error('Outward transaction must include at least one LR.');
   }
+
+  await ensureStorageHydrated();
+  const nowIso = new Date().toISOString();
 
   let outwards = getAllOutwards();
   let outwardItems = getAllOutwardItems();
@@ -1084,10 +1153,10 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
   const oldOutwardItemIds = new Set(oldOutwardItems.map((i) => i.id));
   const oldInwardIds = new Set(oldOutwardItems.map((item) => item.inwardItemId || item.id));
 
-  // ONLY for standard Godown Outward: revert inwardItems previously belonging to this outward back to PENDING
+  // ONLY for standard Godown Outward: compute reverted inwardItems once in memory (merged in single write below)
+  let revertedInwardItems = null;
   if (!isCrossOutward) {
-    let inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
-    inwardItems = inwardItems.map((item) => {
+    revertedInwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []).map((item) => {
       if (
         oldInwardIds.has(item.id) ||
         item.outwardId === resolvedOutwardId ||
@@ -1105,11 +1174,11 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
         return {
           ...rest,
           status: STATUS.PENDING,
+          updatedAt: nowIso,
         };
       }
       return item;
     });
-    setStoredItem(STORAGE_KEYS.INWARD_ITEMS, inwardItems);
   }
 
   const totalQty = selectedPendingItems.reduce((acc, curr) => acc + (Number(curr.pkg) || 0), 0);
@@ -1222,17 +1291,18 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
       paidAmount: Number(item.paidAmount) || 0,
       crossingFreight: item.crossingFreight !== undefined ? Number(item.crossingFreight) : Number(matchedOld?.crossingFreight) || 0,
       status: isCrossOutward ? (STATUS.DISPATCHED || 'DISPATCHED') : STATUS.DELIVERED,
-      deliveredAt: matchedOld?.deliveredAt || new Date().toISOString(),
+      deliveredAt: matchedOld?.deliveredAt || nowIso,
+      updatedAt: nowIso,
       deliveredBy: currentUser,
     };
   });
 
   // ONLY for standard Godown Outward: sync to inwardItems and recalculate inwards
-  let inwardItems = null;
+  let inwardItems = revertedInwardItems;
   let inwards = null;
 
   if (!isCrossOutward) {
-    inwardItems = getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
+    inwardItems = inwardItems || getStoredItem(STORAGE_KEYS.INWARD_ITEMS, []);
     inwards = getStoredItem(STORAGE_KEYS.INWARDS, []);
 
     const selectedByInwardId = new Map();
@@ -1268,6 +1338,7 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
           paidAmount: matchedOut.paidAmount,
           status: STATUS.DELIVERED,
           deliveredAt: matchedOut.deliveredAt,
+          updatedAt: nowIso,
           outwardId: resolvedOutwardId,
           outwardNo: updatedHeaderFields.outwardNo,
           outwardDate: headerData.date,
@@ -1303,11 +1374,21 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
         totalToPay: parentItems.reduce((acc, curr) => acc + (Number(curr.toPayAmount) || 0), 0),
         totalTbb: parentItems.reduce((acc, curr) => acc + (Number(curr.tbbAmount) || 0), 0),
         totalPaid: parentItems.reduce((acc, curr) => acc + (Number(curr.paidAmount) || 0), 0),
+        updatedAt: nowIso,
       };
     });
   }
 
   const newOutwardIds = new Set(newOutwardItemsList.map((i) => i.id));
+  const removedOldOutItemIds = oldOutwardItems
+    .filter((old) => old.id && !newOutwardIds.has(old.id))
+    .map((old) => old.id);
+  if (removedOldOutItemIds.length > 0) {
+    recordDeletedIds(STORAGE_KEYS.OUTWARD_ITEMS, removedOldOutItemIds);
+  }
+  clearTombstonesForIds(STORAGE_KEYS.OUTWARDS, [resolvedOutwardId]);
+  clearTombstonesForIds(STORAGE_KEYS.OUTWARD_ITEMS, Array.from(newOutwardIds));
+
   const otherOutwardItems = outwardItems.filter((item) => {
     if (item.outwardId === resolvedOutwardId) return false;
     if (finalOutwardNoLower && String(item.outwardNo || '').trim().toLowerCase() === finalOutwardNoLower) {
@@ -1333,6 +1414,12 @@ export const updateFullOutward = async (outwardId, headerData, selectedPendingIt
     );
   }
   await Promise.all(savePromises);
+
+  saveCommittedManifestSnapshot(
+    isCrossOutward ? 'cross_outward' : 'outward',
+    updatedHeaderFields,
+    newOutwardItemsList
+  );
 
   return outwards.find((out) => out.id === resolvedOutwardId) || updatedHeaderFields;
 };

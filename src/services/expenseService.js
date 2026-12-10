@@ -1,6 +1,12 @@
-import { getStoredItem, setStoredItem, STORAGE_KEYS } from './mockStorage';
+import {
+  getStoredItem,
+  setStoredItem,
+  recordDeletedIds,
+  clearTombstonesForIds,
+  STORAGE_KEYS,
+} from './mockStorage';
 import { db } from '../firebase/firebase';
-import { doc, deleteDoc, setDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, deleteDoc, collection, getDocs } from 'firebase/firestore';
 
 export const EXPENSE_CATEGORIES = [
   'Diesel / Fuel Expense',
@@ -21,7 +27,6 @@ export const getAllExpenses = () => {
   if (!Array.isArray(stored)) {
     return [];
   }
-  // Auto-migrate any existing 'Loading and Unloading' entries and ensure valid unique ID
   return stored.map((item, idx) => {
     let category = item.category;
     if (category === 'Loading and Unloading') {
@@ -56,9 +61,10 @@ export const createExpense = (expenseData, currentUser = 'Operator') => {
 
   const expenses = getAllExpenses();
   const voucherNo = expenseData.voucherNo?.trim() || getNextExpenseVoucherNo(expenses);
+  const newId = `exp-${Date.now()}`;
 
   const newExpense = {
-    id: `exp-${Date.now()}`,
+    id: newId,
     voucherNo,
     date: expenseData.date || new Date().toISOString().split('T')[0],
     category: expenseData.category || EXPENSE_CATEGORIES[0],
@@ -72,8 +78,9 @@ export const createExpense = (expenseData, currentUser = 'Operator') => {
     createdBy: currentUser,
   };
 
+  clearTombstonesForIds(STORAGE_KEYS.EXPENSES, [newId]);
   const updated = [newExpense, ...expenses];
-  setStoredItem(STORAGE_KEYS.EXPENSES, updated);
+  setStoredItem(STORAGE_KEYS.EXPENSES, updated, true);
   return newExpense;
 };
 
@@ -97,7 +104,7 @@ export const updateExpense = (id, fields, currentUser = 'Operator') => {
   };
 
   expenses[index] = updatedItem;
-  setStoredItem(STORAGE_KEYS.EXPENSES, expenses);
+  setStoredItem(STORAGE_KEYS.EXPENSES, expenses, true);
   return updatedItem;
 };
 
@@ -113,6 +120,8 @@ export const deleteExpense = async (id) => {
   const targetId = target?.id || id;
   const targetVoucherNo = target?.voucherNo;
 
+  recordDeletedIds(STORAGE_KEYS.EXPENSES, [targetId, targetVoucherNo].filter(Boolean));
+
   const filtered = expenses.filter(
     (e, idx) =>
       String(e.id) !== String(targetId) &&
@@ -121,7 +130,10 @@ export const deleteExpense = async (id) => {
       String(idx) !== String(id)
   );
 
-  setStoredItem(STORAGE_KEYS.EXPENSES, filtered);
+  await setStoredItem(STORAGE_KEYS.EXPENSES, filtered, {
+    immediate: true,
+    allowEmptyClear: filtered.length === 0,
+  });
 
   if (db) {
     try {
@@ -131,10 +143,6 @@ export const deleteExpense = async (id) => {
       if (targetVoucherNo && targetVoucherNo !== targetId) {
         await deleteDoc(doc(db, STORAGE_KEYS.EXPENSES, String(targetVoucherNo)));
       }
-      await setDoc(doc(db, 'app_data', STORAGE_KEYS.EXPENSES), {
-        data: filtered,
-        updatedAt: new Date().toISOString(),
-      });
     } catch (e) {
       console.warn('[Firestore Delete Expense Warning]:', e);
     }
@@ -144,13 +152,14 @@ export const deleteExpense = async (id) => {
 };
 
 export const clearAllExpenses = async () => {
-  setStoredItem(STORAGE_KEYS.EXPENSES, []);
+  const current = getAllExpenses();
+  recordDeletedIds(
+    STORAGE_KEYS.EXPENSES,
+    current.map((e) => e.id || e.voucherNo).filter(Boolean)
+  );
+  await setStoredItem(STORAGE_KEYS.EXPENSES, [], { immediate: true, allowEmptyClear: true });
   if (db) {
     try {
-      await setDoc(doc(db, 'app_data', STORAGE_KEYS.EXPENSES), {
-        data: [],
-        updatedAt: new Date().toISOString(),
-      });
       const colRef = collection(db, STORAGE_KEYS.EXPENSES);
       const snap = await getDocs(colRef);
       for (const d of snap.docs) {

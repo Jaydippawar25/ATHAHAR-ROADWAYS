@@ -1,4 +1,10 @@
-import { getStoredItem, setStoredItem, STORAGE_KEYS } from './mockStorage';
+import {
+  getStoredItem,
+  setStoredItem,
+  recordDeletedIds,
+  clearTombstonesForIds,
+  STORAGE_KEYS,
+} from './mockStorage';
 
 export const EXPENSE_CATEGORIES = [
   'Fuel / Diesel',
@@ -23,7 +29,6 @@ export const INCOME_CATEGORIES = [
 
 export const PAYMENT_MODES = ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE'];
 
-
 export const getAllVouchers = () => {
   const stored = getStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, []);
   return Array.isArray(stored) ? stored : [];
@@ -47,8 +52,9 @@ export const createVoucher = (voucherData, currentUser = 'Operator') => {
   }
 
   const vouchers = getAllVouchers();
+  const newId = `vch-${Date.now()}`;
   const newVoucher = {
-    id: `vch-${Date.now()}`,
+    id: newId,
     voucherNo: voucherData.voucherNo || getNextVoucherNo(vouchers),
     date: voucherData.date || new Date().toISOString().split('T')[0],
     type: voucherData.type || 'EXPENSE',
@@ -64,8 +70,9 @@ export const createVoucher = (voucherData, currentUser = 'Operator') => {
     createdBy: currentUser,
   };
 
+  clearTombstonesForIds(STORAGE_KEYS.ACCOUNTING_VOUCHERS, [newId]);
   const updated = [newVoucher, ...vouchers];
-  setStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, updated);
+  setStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, updated, true);
   return newVoucher;
 };
 
@@ -82,13 +89,17 @@ export const updateVoucher = (id, fields) => {
     }
     return v;
   });
-  setStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, updated);
+  setStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, updated, true);
   return updated.find((v) => v.id === id);
 };
 
 export const deleteVoucher = (id) => {
   const vouchers = getAllVouchers();
+  recordDeletedIds(STORAGE_KEYS.ACCOUNTING_VOUCHERS, [id]);
   const filtered = vouchers.filter((v) => v.id !== id);
-  setStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, filtered);
+  setStoredItem(STORAGE_KEYS.ACCOUNTING_VOUCHERS, filtered, {
+    immediate: true,
+    allowEmptyClear: filtered.length === 0,
+  });
   return true;
 };

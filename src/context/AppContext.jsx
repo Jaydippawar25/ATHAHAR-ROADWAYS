@@ -245,6 +245,7 @@ export const AppProvider = ({ children }) => {
             source: initResult.source,
           });
         } else {
+          refreshData();
           setSyncStatus({
             state: 'offline',
             message: 'Local Offline Mode',
