@@ -1,19 +1,47 @@
 import { formatDate } from '../utils/dateUtils';
 import { formatCurrency } from '../utils/numberUtils';
 
+const normalizeExportColumns = (columns, data = []) => {
+  if (Array.isArray(columns) && columns.length > 0) {
+    return columns
+      .map((col) => {
+        const key = col?.key || col?.dataKey || '';
+        const label = col?.label || col?.header || key;
+        return { ...col, key, label };
+      })
+      .filter((col) => col.key && col.key !== 'actions' && col.label !== 'Actions');
+  }
+
+  if (Array.isArray(data) && data.length > 0 && data[0] && typeof data[0] === 'object') {
+    return Object.keys(data[0]).map((key) => ({ key, label: key }));
+  }
+
+  return [];
+};
+
 export const exportToExcel = async (data, filename = 'export', columns = []) => {
   if (!data || data.length === 0) return;
   const XLSX = await import('xlsx');
 
-  const validColumns = columns.filter((col) => col.key !== 'actions' && col.label !== 'Actions');
+  const validColumns = normalizeExportColumns(columns, data);
 
-  const exportRows = data.map((row) => {
-    const formatted = {};
-    validColumns.forEach((col) => {
-      formatted[col.label] = row[col.key] ?? '-';
-    });
-    return formatted;
-  });
+  const exportRows =
+    validColumns.length > 0
+      ? data.map((row) => {
+          const formatted = {};
+          validColumns.forEach((col) => {
+            const val = row[col.key];
+            if (col.type === 'date' && val && val !== '-') {
+              formatted[col.label] = formatDate(val);
+            } else if (col.type === 'currency') {
+              formatted[col.label] = Number(val) || 0;
+            } else {
+              formatted[col.label] = val ?? '-';
+            }
+          });
+          return formatted;
+        })
+      : data;
 
   const worksheet = XLSX.utils.json_to_sheet(exportRows);
   const workbook = XLSX.utils.book_new();
@@ -37,7 +65,7 @@ export const exportToPDF = async (title, columns, data, filename = 'report') => 
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 12;
 
-  const validColumns = columns.filter((col) => col.key !== 'actions' && col.label !== 'Actions');
+  const validColumns = normalizeExportColumns(columns, data);
 
   // Header Section
   doc.setFont('helvetica', 'bold');
@@ -83,7 +111,7 @@ export const exportToPDF = async (title, columns, data, filename = 'report') => 
       if (col.type === 'currency') return formatPdfCurrency(val);
       if (col.type === 'date') return formatDate(val);
       if (val === undefined || val === null || val === '') return '-';
-      return String(val);
+      return String(val).replace(/₹/g, 'Rs. ');
     })
   );
 

@@ -402,23 +402,23 @@ export const Expenses = () => {
   const handleExportPDF = () => {
     const title = 'ATHAHAR ROADWAYS - EXPENSE SUMMARY REPORT';
     const columns = [
-      { header: 'Date', dataKey: 'date' },
-      { header: 'Voucher', dataKey: 'voucherNo' },
-      { header: 'Category', dataKey: 'category' },
-      { header: 'Vehicle', dataKey: 'vehicleNo' },
-      { header: 'Paid To', dataKey: 'payeeName' },
-      { header: 'Mode', dataKey: 'paymentMode' },
-      { header: 'Amount (₹)', dataKey: 'amount' },
-      { header: 'Notes', dataKey: 'notes' },
+      { label: 'Date', key: 'date', type: 'date' },
+      { label: 'Voucher', key: 'voucherNo' },
+      { label: 'Category', key: 'category' },
+      { label: 'Vehicle', key: 'vehicleNo' },
+      { label: 'Paid To', key: 'payeeName' },
+      { label: 'Mode', key: 'paymentMode' },
+      { label: 'Amount (Rs.)', key: 'amount', type: 'currency' },
+      { label: 'Notes', key: 'notes' },
     ];
     const data = filteredExpenses.map((e) => ({
-      date: formatDate(e.date),
+      date: e.date,
       voucherNo: e.voucherNo,
       category: e.category,
       vehicleNo: e.vehicleNo || '-',
       payeeName: e.payeeName || e.partyName || '-',
-      paymentMode: e.paymentMode,
-      amount: formatCurrency(e.amount),
+      paymentMode: e.paymentMode || 'CASH',
+      amount: Number(e.amount) || 0,
       notes: e.notes || '-',
     }));
     exportToPDF(title, columns, data, `Athahar_Expenses_${getTodayDateString()}`);
